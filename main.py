@@ -18,6 +18,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
 from .exporter import (
+    pick_history as _pick_history,
     parse_conversation,
     in_range,
     parse_date,
@@ -283,21 +284,6 @@ class ChatExportPlugin(Star):
 # --------------------------------------------------------------------------
 # 工具
 # --------------------------------------------------------------------------
-
-def _pick_history(obj) -> list | None:
-    """从会话对象里取出消息列表。
-
-    不同 AstrBot 版本字段不同：
-      - 4.29.x 用 history（list[dict]）
-      - 其它版本用 content（list[dict]）
-    content 若是字符串（占位值），视为无效。
-    """
-    for name in ("history", "content", "messages"):
-        v = getattr(obj, name, None)
-        if isinstance(v, list):
-            return v
-    return None
-
 
 def _as_ts(v) -> float:
     """把 datetime / int / float 统一成秒级时间戳。"""

@@ -6,6 +6,8 @@
   3. 时间筛选（预设 + 自定义）
   4. 插件 API（模拟 conversation_manager）
 """
+import json
+
 import asyncio
 import os
 import sys
@@ -19,6 +21,7 @@ sys.path.insert(0, os.path.dirname(PKG))
 
 # ---------------- 纯逻辑 ----------------
 from exporter import (  # noqa: E402
+    pick_history, try_json_list,
     parse_conversation, render, summarize, parse_date, preset_range, in_range,
 )
 
@@ -81,7 +84,35 @@ check("1 分钟前落在今天或昨天区间",
       in_range(recent, *_today) or in_range(recent, *preset_range("yesterday")),
       f"now_hour={time.localtime(now).tm_hour}")
 
-# 4) 统计
+# 4) 字段兼容
+class _O: pass
+o = _O(); o.history = [{"role": "user", "content": "a"}]; o.content = ""
+check("pick_history list", len(pick_history(o)) == 1)
+
+o = _O()
+o.history = json.dumps([{"role": "user", "content": "a"},
+                        {"role": "assistant", "content": "b"}])
+o.content = "conversation"
+check("pick_history JSON 字符串", len(pick_history(o)) == 2)
+
+o = _O(); o.history = "conversation"; o.content = "conversation"
+o.messages = [{"role": "user", "content": "c"}]
+check("pick_history 回退 messages", len(pick_history(o)) == 1)
+
+o = _O(); o.history = json.dumps({"messages": [{"role": "user", "content": "x"}]})
+o.content = ""
+check("pick_history 嵌套结构", len(pick_history(o)) == 1)
+
+o = _O(); o.history = "conversation"; o.content = "conversation"
+check("pick_history 全部无效", pick_history(o) is None)
+
+check("try_json_list 非 JSON 返回 None", try_json_list("hello") is None)
+check("try_json_list 空串返回 None", try_json_list("") is None)
+
+_big = json.dumps([{"role": "user", "content": "x" * 50} for _ in range(500)])
+check("try_json_list 大字符串", len(try_json_list(_big)) == 500)
+
+# 5) 统计
 # 用两条明确的会话来验证统计（注意 c 前面已被空会话覆盖）
 full = parse_conversation("full", raw, now - 3600, now)
 empty = parse_conversation("empty", [], now, now)
@@ -149,10 +180,10 @@ class FakeCtx:
         self.registered.append(route)
 
 class HistoryConv:
-    """4.29.x 形态：消息在 history 里，content 是占位字符串。"""
+    """4.29.x 形态：history 是 JSON 字符串，content 是占位字符串。"""
     def __init__(self, cid, hist, created, updated, umo):
         self.cid = cid
-        self.history = hist
+        self.history = json.dumps(hist) if isinstance(hist, list) else hist
         self.content = "conversation"   # 占位，非列表
         self.created_at = created
         self.updated_at = updated

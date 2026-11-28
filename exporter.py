@@ -309,3 +309,53 @@ def summarize(convs: list[Conversation]) -> dict:
             for r in ("user", "assistant")
         },
     }
+
+
+# ----------------------------------------------------------------
+# 会话消息字段兼容
+# ----------------------------------------------------------------
+
+
+def pick_history(obj) -> list | None:
+    """从会话对象里取出消息列表。
+
+    不同 AstrBot 版本 / 存储形态字段不同：
+      - history：可能是 list[dict]，也可能是 JSON 字符串（约 200KB）
+      - content：可能是 list[dict]，也可能是 9 字符的占位字符串
+      - messages：兜底
+    只返回真正的消息列表；占位字符串解析失败时视为无效。
+    """
+    for name in ("history", "content", "messages"):
+        v = getattr(obj, name, None)
+        if isinstance(v, list):
+            return v
+        if isinstance(v, str) and len(v) > 2:
+            parsed = try_json_list(v)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def try_json_list(raw: str) -> list | None:
+    """把 JSON 字符串解析成消息列表；失败返回 None。"""
+    t = raw.strip()
+    if not t or t[0] not in "[{":
+        return None
+    try:
+        data = json.loads(t)
+    except Exception:
+        return None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("messages", "history", "content", "data"):
+            inner = data.get(k)
+            if isinstance(inner, list):
+                return inner
+            if isinstance(inner, str):
+                got = try_json_list(inner)
+                if got is not None:
+                    return got
+    return None
+
+
