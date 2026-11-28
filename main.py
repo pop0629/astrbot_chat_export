@@ -65,10 +65,21 @@ class ChatExportPlugin(Star):
             return []
 
         convs = []
-        try:
-            raw_list = await cm.get_conversations(None, None)
-        except Exception as e:
-            logger.warning(f"[{PLUGIN_NAME}] 列出会话失败: {e}")
+        raw_list = None
+        # 依次尝试几种已知调用形式，兼容不同版本
+        for call in (
+            lambda: cm.get_conversations(None, None),
+            lambda: cm.get_conversations(),
+            lambda: cm.get_conversations(unified_msg_origin=None, platform_id=None),
+        ):
+            try:
+                raw_list = await call()
+                if raw_list is not None:
+                    break
+            except TypeError:
+                continue
+        if raw_list is None:
+            logger.warning(f"[{PLUGIN_NAME}] 所有 get_conversations 调用形式都失败")
             return []
 
         for item in raw_list or []:
@@ -106,7 +117,12 @@ class ChatExportPlugin(Star):
 
     async def api_list(self):
         """返回可选会话列表与统计。"""
-        convs = await self._collect(None, None)
+        try:
+            convs = await self._collect(None, None)
+        except Exception as e:
+            import traceback
+            logger.error(f"[{PLUGIN_NAME}] list 采集失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": f"采集失败: {type(e).__name__}: {e}"}
         items = [
             {
                 "id": c.cid,
@@ -144,7 +160,12 @@ class ChatExportPlugin(Star):
             except Exception:
                 only_ids = None
 
-        convs = await self._collect(start, end)
+        try:
+            convs = await self._collect(start, end)
+        except Exception as e:
+            import traceback
+            logger.error(f"[{PLUGIN_NAME}] generate 采集失败: {e}\n{traceback.format_exc()}")
+            return {"status": "error", "message": f"采集失败: {type(e).__name__}: {e}"}
         if isinstance(only_ids, list) and only_ids:
             wanted = {str(x) for x in only_ids}
             convs = [c for c in convs if c.cid in wanted]

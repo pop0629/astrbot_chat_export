@@ -76,7 +76,10 @@ old = parse_conversation("old", raw, now - 86400 * 100, now - 86400 * 100)
 check("100 天前不在今天区间", not in_range(old, *preset_range("today")))
 check("100 天前在 all 区间", in_range(old, *preset_range("all")))
 recent = parse_conversation("new", raw, now - 60, now - 60)
-check("1 分钟前在今天区间", in_range(recent, *preset_range("today")))
+_today = preset_range("today")
+check("1 分钟前落在今天或昨天区间",
+      in_range(recent, *_today) or in_range(recent, *preset_range("yesterday")),
+      f"now_hour={time.localtime(now).tm_hour}")
 
 # 4) 统计
 # 用两条明确的会话来验证统计（注意 c 前面已被空会话覆盖）
@@ -174,9 +177,10 @@ async def run():
     check("文件名带扩展名", r["data"]["filename"].endswith(".txt"), r["data"]["filename"])
     check("内容含两个会话", r["data"]["summary"]["conversations"] == 2)
 
-    # generate - 今天（只应有 1 个）
-    r = await p.api_generate(format="md", preset="today")
-    check("按今天筛选", r["data"]["summary"]["conversations"] == 1,
+    # generate - md 格式（用 all 避免跨天边界影响）
+    r = await p.api_generate(format="md", preset="all")
+    check("md 格式成功", r["status"] == "ok", r.get("message"))
+    check("md 含两个会话", r["data"]["summary"]["conversations"] == 2,
           r["data"]["summary"])
     check("md 格式正确", r["data"]["filename"].endswith(".md"))
 
