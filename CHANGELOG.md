@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0] - 2026-11-29
+
+### 修复（**「导出失败：生成失败」的真正根因**）
+- AstrBot 宿主 `PluginViewPage.vue:389` 把桥接响应处理成：
+  `sendBridgeResponse(requestId, true, response.data?.data ?? response.data)`
+  ——**只把返回体里的 `data` 字段传给前端**，`status` 被吃掉。
+  前端拿到的是 `{filename, content, summary}`，`j.status` 恒为 `undefined`，
+  于是 `j.status !== "ok"` 恒真，永远抛「生成失败」。
+- 前端改为直接判断 `j.content && j.filename`，不再检查 `status`。
+- 列表接口同理：原读 `j.data.items`（`j.data` 恒 undefined）导致**列表一直为空**，
+  改为 `j.items`。诊断接口的 `j.data.steps` / `j.data.preview` 一并修正。
+
+### 说明
+- 此前多轮排查（history JSON 解析、render/summarize 异常捕获、selftest 接口）
+  修的都是真问题但不是这个；端到端自检全绿正好反证了渲染链路无碍。
+
+
 ## [1.1.5] - 2026-11-29
 
 ### 改进
