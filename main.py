@@ -326,6 +326,26 @@ class ChatExportPlugin(Star):
                     if conv.messages:
                         m = conv.messages[0]
                         step("首条消息", True, f"role={m.role} content={m.content[:50]!r}")
+                        step("末条消息", True,
+                             f"role={conv.messages[-1].role} "
+                             f"content={conv.messages[-1].content[:50]!r}")
+                        # 找压缩/摘要痕迹
+                        hits = []
+                        for k, mm in enumerate(conv.messages):
+                            c = (mm.content or "")[:200]
+                            if ("摘要" in c or "summary" in c.lower()
+                                    or "已压缩" in c or "以下是之前" in c
+                                    or "compressed" in c.lower()):
+                                hits.append(f"#{mm.index}:{c[:40]}")
+                        step("疑似摘要消息", True,
+                             f"{len(hits)} 条" + (" | " + "; ".join(hits[:3]) if hits else ""))
+                        # 原始 history 里的 role 序列（前 8 个）
+                        roles = []
+                        for it in (msgs or [])[:8]:
+                            if isinstance(it, dict):
+                                roles.append(it.get("role", "?"))
+                        step("history 前 8 个 role", True, ",".join(roles))
+                        step("history 总条数", True, str(len(msgs or [])))
                     else:
                         step("首条消息", False, "消息为空")
                 except Exception as e:

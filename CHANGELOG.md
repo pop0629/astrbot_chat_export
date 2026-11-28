@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.2] - 2026-11-29
+
+### 新增
+- 诊断新增历史完整性探查：末条消息、疑似摘要消息（摘要/summary/已压缩等关键字）、
+  history 前 8 个 role、history 原始总条数。用于判断「早期消息丢失」
+  是 AstrBot 截断（max_context_length / dequeue_context_length）还是压缩成摘要。
+
+
 ## [1.2.1] - 2026-11-29
 
 ### 修复
