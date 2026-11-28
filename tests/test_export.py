@@ -208,7 +208,7 @@ async def run():
     ctx = FakeCtx(FakeCM(convs))
     p = ChatExportPlugin(ctx, {})
     await p.initialize()
-    check("注册了 4 个 API 路由", len(ctx.registered) == 4, ctx.registered)
+    check("注册了 7 个 API 路由", len(ctx.registered) == 7, ctx.registered)
     check("路由带插件名前缀",
           all(r.startswith("/astrbot_chat_export/") for r in ctx.registered),
           ctx.registered)
@@ -273,6 +273,32 @@ async def run():
     check("清洗发送者标记", "发送者" not in out, out)
     check("保留正文", "正文第一句" in out, out)
     check("空串安全", _clean_text("") == "")
+
+    # 思考内容
+    from exporter import parse_conversation as _pc, render as _rd
+    hist = [
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "先想想怎么回答"},
+            {"type": "text", "text": "答案是 42"}]},
+        {"role": "assistant", "content": "普通回复",
+         "reasoning_content": "消息层级的思考"},
+    ]
+    _c = _pc("t1", hist, 1.0, 2.0, "u")
+    check("拆出思考", _c.messages[0].thinking == "先想想怎么回答", _c.messages[0].thinking)
+    check("正文不含思考", "先想想" not in _c.messages[0].content, _c.messages[0].content)
+    check("消息层级思考", _c.messages[1].thinking == "消息层级的思考", _c.messages[1].thinking)
+
+    plain = _rd("txt", [_c], {"include_thinking": False})
+    witht = _rd("txt", [_c], {"include_thinking": True})
+    check("默认不含思考", "先想想" not in plain, plain[:120])
+    check("可选包含思考", "先想想" in witht, witht[:200])
+    check("txt 思考标记", "（思考）" in witht)
+    md_t = _rd("md", [_c], {"include_thinking": True})
+    check("md 用折叠块", "<details>" in md_t)
+    js_t = _rd("json", [_c], {"include_thinking": True})
+    check("json 含 thinking 字段", '"thinking"' in js_t)
+    js_p = _rd("json", [_c], {"include_thinking": False})
+    check("json 默认无 thinking", '"thinking"' not in js_p)
 
     print(f"\n--- 聊天导出: {ok}/{total} ---")
     return ok == total

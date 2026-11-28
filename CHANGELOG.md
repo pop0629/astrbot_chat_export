@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.3.0] - 2026-11-29
+
+### 新增：压缩前自动归档
+- **背景**：AstrBot 的 `ContextManager.process()` 在上下文超限时截断会话历史，
+  结果直接写回 `run_context.messages`，数据库里的旧消息随之永久消失
+  （`max_context_length` 默认 50 轮，`dequeue_context_length` 默认 10 轮）。
+- 新增 `archive.py` + `hook.py`：在 `on_llm_request` 钩子里、压缩**之前**
+  把 `req.contexts` 完整快照写入 `data/plugin_data/astrbot_chat_export/archive/`。
+- 按 `(umo, cid)` 聚合，每会话一个 JSONL，内容指纹去重，不重复写相同历史。
+- `merge_history()` 跨批次合并去重，能还原压缩前的完整对话。
+- WebUI 新增「4. 压缩前归档」面板：刷新列表、选中、合并导出。
+- 新接口：`GET /archives`、`POST /archive/export`、`POST /archive/delete`。
+- 钩子内所有异常静默吞掉，归档失败绝不影响聊天。
+
+### 新增：思考过程可选导出
+- `_extract_parts()` 拆分正文与思考，兼容 `thinking` / `reasoning_content`
+  / `reasoning` / `thought` 字段及 `thinking` / `reasoning` 类型段。
+- 页面新增「包含思考过程」勾选框；配置项 `include_thinking`（默认 false）。
+- txt 用 `| ` 缩进标注，md 用 `<details>` 折叠块，json 输出 `thinking` 字段。
+
+### 配置
+- 新增 `include_thinking`（false）、`archive_enabled`（true）、`archive_max_batches`（200）。
+
+### 测试
+- 68 项（导出）+ 25 项（归档）= 93 项。
+
+
 ## [1.2.2] - 2026-11-29
 
 ### 新增

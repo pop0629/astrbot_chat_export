@@ -8,5 +8,20 @@
     "description": "导出时是否包含 system 角色的消息",
     "type": "bool",
     "default": false
+  },
+  "include_thinking": {
+    "description": "导出时是否包含模型思考过程（页面上的勾选框可临时覆盖）",
+    "type": "bool",
+    "default": false
+  },
+  "archive_enabled": {
+    "description": "压缩上下文前自动归档完整历史（避免 AstrBot 截断后旧消息永久丢失）",
+    "type": "bool",
+    "default": true
+  },
+  "archive_max_batches": {
+    "description": "每个会话最多保留多少个归档批次",
+    "type": "int",
+    "default": 200
   }
 }

@@ -123,6 +123,11 @@
       <button class="chip" data-f="md">Markdown</button>
       <button class="chip" data-f="json">JSON</button>
     </div>
+    <div class="row" style="margin-top:10px">
+      <label class="chip" id="thinkToggle" style="cursor:pointer">
+        <input type="checkbox" id="think" style="margin-right:6px">包含思考过程
+      </label>
+    </div>
   </div>
 
   <div class="card">
@@ -145,11 +150,26 @@
 
   <button class="primary" id="go">生成并下载</button>
   <div class="msg" id="msg"></div>
+
+  <div class="card" style="margin-top:18px">
+    <h2>4. 压缩前归档</h2>
+    <div class="meta" style="margin-bottom:10px;line-height:1.6">
+      AstrBot 在上下文超限时会截断会话历史，旧消息随之从数据库消失。
+      开启归档后，每次请求前会把完整历史存一份，压缩后可从这里还原。
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <button class="chip" id="loadArchives">刷新归档</button>
+      <button class="chip" id="archMerge">合并导出</button>
+    </div>
+    <div class="list" id="archList">
+      <div class="item"><div class="t"><div class="meta">点「刷新归档」查看</div></div></div>
+    </div>
+  </div>
 </div>
 
 <script>
 const $ = s => document.querySelector(s);
-let state = { preset: "today", format: "txt", items: [], selected: new Set() };
+let state = { preset: "today", format: "txt", items: [], selected: new Set(), thinking: false };
 
 function initDateTime() {
   const now = new Date();
@@ -171,6 +191,13 @@ function applyPreset(p) {
 document.querySelectorAll("#presets .chip").forEach(b => {
   b.onclick = () => applyPreset(b.dataset.p);
 });
+const thinkBox = $("#think");
+if (thinkBox) {
+  thinkBox.onchange = () => {
+    state.thinking = !!thinkBox.checked;
+    $("#thinkToggle").classList.toggle("on", state.thinking);
+  };
+}
 document.querySelectorAll("#formats .chip").forEach(b => {
   b.onclick = () => {
     state.format = b.dataset.f;
@@ -292,6 +319,80 @@ async function runSelftest() {
 }
 $("#selftest").onclick = runSelftest;
 
+// ---------------- 归档 ----------------
+let archItems = [];
+
+function fmtTs(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} `
+       + `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fmtSize(n) {
+  if (n > 1048576) return (n/1048576).toFixed(1) + " MB";
+  if (n > 1024) return (n/1024).toFixed(0) + " KB";
+  return n + " B";
+}
+
+async function loadArchives() {
+  const box = $("#archList");
+  box.innerHTML = '<div class="item"><div class="t"><div class="meta">加载中…</div></div></div>';
+  try {
+    const bv = await waitBridge();
+    const j = await bv.apiGet("archives");
+    archItems = (j && j.items) || [];
+    if (!archItems.length) {
+      box.innerHTML = '<div class="item"><div class="t"><div class="meta">暂无归档。开启「archive_enabled」后，聊天时自动生成。</div></div></div>';
+      return;
+    }
+    box.innerHTML = archItems.map((a, i) => `
+      <label class="item" data-file="${esc(a.file)}">
+        <input type="radio" name="arch" value="${esc(a.file)}" ${i === 0 ? "checked" : ""}>
+        <div class="t">
+          <div>${esc(a.cid || a.file)}</div>
+          <div class="meta">${a.batches} 批 · 峰值 ${a.peak_messages} 条 · 新增 ${a.total_new} 条 · ${fmtSize(a.size)} · ${fmtTs(a.last_ts)}</div>
+          <div class="meta">${esc(a.umo || "")}</div>
+        </div>
+      </label>`).join("");
+  } catch (e) {
+    box.innerHTML = `<div class="item"><div class="t"><div class="meta">加载失败：${esc(e.message)}</div></div></div>`;
+  }
+}
+
+async function exportArchive(mode) {
+  const sel = document.querySelector('input[name="arch"]:checked');
+  if (!sel) { showMsg("先选一个归档", false); return; }
+  try {
+    showMsg("正在导出归档…", true);
+    const bv = await waitBridge();
+    const j = await bv.apiPost("archive/export", {
+      file: sel.value, format: state.format, mode,
+      include_thinking: state.thinking ? "1" : "0",
+    });
+    if (!j || !j.content) {
+      throw new Error((j && j.message) || "归档导出失败");
+    }
+    const payload = j.format === "json" ? j.content : "\uFEFF" + j.content;
+    const blob = new Blob([payload], {
+      type: state.format === "json" ? "application/json;charset=utf-8"
+                                    : "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = j.filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    showMsg(`已导出 ${j.messages} 条消息（合并 ${j.batches} 批）`, true);
+  } catch (e) {
+    showMsg("归档导出失败：" + e.message, false);
+  }
+}
+
+$("#loadArchives").onclick = loadArchives;
+$("#archMerge").onclick = () => exportArchive("merge");
+
 function showMsg(text, ok) {
   const m = $("#msg");
   m.textContent = text;
@@ -304,7 +405,8 @@ $("#go").onclick = async () => {
   const old = btn.textContent;
   btn.innerHTML = '<span class="spin"></span>生成中…';
   try {
-    const body = { format: state.format, preset: state.preset };
+    const body = { format: state.format, preset: state.preset,
+                   include_thinking: state.thinking ? "1" : "0" };
     if (state.preset === "custom") {
       body.start = $("#start").value ? $("#start").value.replace("T", " ") : "";
       body.end = $("#end").value ? $("#end").value.replace("T", " ") : "";

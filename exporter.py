@@ -30,6 +30,7 @@ class Message:
     role: str          # user / assistant / system
     content: str
     index: int = 0
+    thinking: str = ""  # 模型的思考过程，导出时可选
 
 
 @dataclass
@@ -56,6 +57,10 @@ class Conversation:
 
 _CONTENT_KEYS = ("content", "text", "message")
 
+# 思考/推理内容的字段名（不同 provider 不一致，全部兼容）
+_THINK_KEYS = ("thinking", "reasoning_content", "reasoning", "thought")
+_THINK_TYPES = ("thinking", "reasoning", "thought")
+
 
 _NOISE_PATTERNS = [
     re.compile(r"<system_reminder>.*?</system_reminder>\s*", re.S | re.I),
@@ -76,39 +81,76 @@ def _clean_text(text: str) -> str:
     return text.strip()
 
 
-def _extract_text(raw) -> str:
-    """把各种 content 形态压成纯文本。"""
+def _is_think_part(item: dict) -> bool:
+    """判断这一段是不是思考内容。"""
+    if item.get("type") in _THINK_TYPES:
+        return True
+    for k in _THINK_KEYS:
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return True
+    return False
+
+
+def _extract_parts(raw) -> tuple[str, str]:
+    """拆出 (正文, 思考)。未开启思考导出时调用方只用正文。"""
     if raw is None:
-        return ""
+        return "", ""
     if isinstance(raw, str):
-        return _clean_text(raw)
-    if isinstance(raw, list):
-        parts = []
-        for item in raw:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                # 多模态：只取文本部分
-                for k in _CONTENT_KEYS:
-                    v = item.get(k)
-                    if isinstance(v, str) and v:
-                        parts.append(v)
-                        break
-                else:
-                    if item.get("type") in ("image_url", "image"):
-                        parts.append("[图片]")
-                    elif item.get("type") in ("audio", "input_audio"):
-                        parts.append("[语音]")
-            elif isinstance(item, (int, float)):
-                parts.append(str(item))
-        return _clean_text("\n".join(p for p in parts if p))
+        return _clean_text(raw), ""
     if isinstance(raw, dict):
+        msgs = raw.get("messages")
+        if isinstance(msgs, list):
+            body, think = _extract_parts(msgs)
+            return body, think
+        if _is_think_part(raw):
+            for k in _THINK_KEYS + _CONTENT_KEYS:
+                v = raw.get(k)
+                if isinstance(v, str) and v.strip():
+                    return "", _clean_text(v)
+            return "", ""
         for k in _CONTENT_KEYS:
             v = raw.get(k)
             if isinstance(v, str):
-                return _clean_text(v)
-        return ""
-    return str(raw)
+                return _clean_text(v), ""
+        return "", ""
+    if isinstance(raw, list):
+        body_parts, think_parts = [], []
+        for item in raw:
+            if isinstance(item, str):
+                body_parts.append(item)
+                continue
+            if isinstance(item, dict):
+                if _is_think_part(item):
+                    for k in _THINK_KEYS + _CONTENT_KEYS:
+                        v = item.get(k)
+                        if isinstance(v, str) and v.strip():
+                            think_parts.append(v)
+                            break
+                    continue
+                for k in _CONTENT_KEYS:
+                    v = item.get(k)
+                    if isinstance(v, str) and v:
+                        body_parts.append(v)
+                        break
+                else:
+                    t = item.get("type")
+                    if t in ("image_url", "image"):
+                        body_parts.append("[图片]")
+                    elif t in ("audio", "input_audio"):
+                        body_parts.append("[语音]")
+                continue
+            if isinstance(item, (int, float)):
+                body_parts.append(str(item))
+        return (_clean_text("\n".join(p for p in body_parts if p)),
+                _clean_text("\n".join(p for p in think_parts if p)))
+    return _clean_text(str(raw)), ""
+
+
+def _extract_text(raw) -> str:
+    """把各种 content 形态压成纯文本（只取正文）。"""
+    body, _ = _extract_parts(raw)
+    return body
 
 
 def parse_conversation(cid: str, content, created_at: float = 0.0,
@@ -126,17 +168,26 @@ def parse_conversation(cid: str, content, created_at: float = 0.0,
     n = 0
     for item in content:
         if not isinstance(item, dict):
-            text = _extract_text(item)
-            if text:
+            text, think = _extract_parts(item)
+            if text or think:
                 n += 1
-                conv.messages.append(Message(role="unknown", content=text, index=n))
+                conv.messages.append(
+                    Message(role="unknown", content=text, index=n, thinking=think))
             continue
         role = str(item.get("role") or "").strip().lower() or "unknown"
-        text = _extract_text(item.get("content"))
-        if not text.strip():
+        text, think = _extract_parts(item.get("content"))
+        # assistant 消息可能把思考放在消息层级而非 content 里
+        if not think:
+            for k in _THINK_KEYS:
+                v = item.get(k)
+                if isinstance(v, str) and v.strip():
+                    think = _clean_text(v)
+                    break
+        if not text.strip() and not think.strip():
             continue
         n += 1
-        conv.messages.append(Message(role=role, content=text, index=n))
+        conv.messages.append(
+            Message(role=role, content=text, index=n, thinking=think))
     return conv
 
 
@@ -244,8 +295,13 @@ def render_txt(convs: list[Conversation], meta: dict | None = None) -> str:
         lines.append(f"  最后: {_fmt_time(c.updated_at)}")
         lines.append(f"  消息: {len(c.messages)} 条")
         lines.append("-" * 60)
+        show_think = bool(meta.get("include_thinking"))
         for m in c.messages:
             label = ROLE_LABEL.get(m.role, m.role)
+            if show_think and m.thinking:
+                lines.append(f"[{m.index:>4}] {label}（思考）:")
+                for tl in m.thinking.splitlines() or [""]:
+                    lines.append(f"       | {tl}")
             lines.append(f"[{m.index:>4}] {label}: {m.content}")
         lines.append("")
     return "\n".join(lines)
@@ -273,8 +329,13 @@ def render_md(convs: list[Conversation], meta: dict | None = None) -> str:
         out.append(f"- 最后：{_fmt_time(c.updated_at)}")
         out.append(f"- 消息数：{len(c.messages)}")
         out.append("")
+        show_think = bool(meta.get("include_thinking"))
         for m in c.messages:
             label = ROLE_LABEL.get(m.role, m.role)
+            if show_think and m.thinking:
+                tbody = m.thinking.replace("\n", "\n  ")
+                out.append(f"<details><summary>💭 {label} 的思考（#{m.index}）</summary>\n\n"
+                           f"{tbody}\n\n</details>\n")
             body = m.content.replace("\n", "\n  ")
             out.append(f"**{label}**（#{m.index}）：\n\n  {body}\n")
         out.append("---\n")
@@ -300,7 +361,7 @@ def render_json(convs: list[Conversation], meta: dict | None = None) -> str:
                 "updated_at": c.updated_at,
                 "title": c.title,
                 "messages": [
-                    {"index": m.index, "role": m.role, "content": m.content}
+                    _msg_obj(m, bool(meta.get("include_thinking")))
                     for m in c.messages
                 ],
             }
@@ -308,6 +369,13 @@ def render_json(convs: list[Conversation], meta: dict | None = None) -> str:
         ],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _msg_obj(m: Message, include_thinking: bool) -> dict:
+    obj = {"index": m.index, "role": m.role, "content": m.content}
+    if include_thinking and m.thinking:
+        obj["thinking"] = m.thinking
+    return obj
 
 
 RENDERERS = {"txt": render_txt, "md": render_md, "json": render_json}

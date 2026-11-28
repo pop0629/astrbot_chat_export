@@ -30,10 +30,15 @@ from .exporter import (
 PLUGIN_NAME = "astrbot_chat_export"
 
 
-class ChatExportPlugin(Star):
+from .hook import ArchiveHookMixin
+
+
+class ChatExportPlugin(ArchiveHookMixin, Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context, config or {})
         self.cfg = config or {}
+        self._archive_root = None
+        self._last_count = {}
 
     async def initialize(self):
         # Web API 通过 context.register_web_api 注册
@@ -49,6 +54,24 @@ class ChatExportPlugin(Star):
                 self.api_generate,
                 ["POST"],
                 "生成导出文件",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/archives",
+                self.api_archives,
+                ["GET"],
+                "列出压缩前归档",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/archive/export",
+                self.api_archive_export,
+                ["POST"],
+                "导出归档会话",
+            )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/archive/delete",
+                self.api_archive_delete,
+                ["POST"],
+                "删除归档",
             )
             self.context.register_web_api(
                 f"/{PLUGIN_NAME}/selftest",
@@ -156,6 +179,7 @@ class ChatExportPlugin(Star):
 
     async def api_generate(self, **kwargs):
         """生成导出文件内容，前端拿到后自己触发下载。"""
+        cfg = getattr(self, "cfg", {}) or {}
         fmt = str(kwargs.get("format") or "txt").lower()
         if fmt not in ("txt", "md", "json"):
             return {"status": "error", "message": "不支持的格式"}
@@ -191,11 +215,15 @@ class ChatExportPlugin(Star):
         if not convs:
             return {"status": "error", "message": "所选范围内没有可导出的聊天记录"}
 
+        incl = kwargs.get("include_thinking", cfg.get("include_thinking", False))
+        if isinstance(incl, str):
+            incl = incl.lower() in ("1", "true", "yes", "on")
         meta = {
             "exported_at": time.time(),
             "start": start or 0,
             "end": end or 0,
             "range_text": _range_text(start, end),
+            "include_thinking": bool(incl),
         }
         try:
             content = render(fmt, convs, meta)
@@ -269,6 +297,83 @@ class ChatExportPlugin(Star):
 
         step("端到端", True, "全部通过，generate 应该能成功")
         return out
+
+    async def api_archives(self):
+        """列出压缩前归档的会话快照。"""
+        try:
+            store = self._archive_store()
+            items = store.list_archives()
+            return {"status": "ok", "data": {"items": items,
+                                             "root": str(store._dir())}}
+        except Exception as e:
+            import traceback
+            return {"status": "error", "message": f"读取归档失败: {e}",
+                    "traceback": traceback.format_exc()[-800:]}
+
+    async def api_archive_export(self, **kwargs):
+        """导出某个归档会话。默认合并全部批次，还原跨压缩的完整历史。"""
+        from .exporter import Conversation, Message as _Msg
+        import traceback
+        cfg = getattr(self, "cfg", {}) or {}
+        file = str(kwargs.get("file") or "").strip()
+        fmt = str(kwargs.get("format") or "txt").lower()
+        if fmt not in ("txt", "md", "json"):
+            return {"status": "error", "message": "不支持的格式"}
+        if not file:
+            return {"status": "error", "message": "缺少 file 参数"}
+
+        mode = str(kwargs.get("mode") or "merge")
+        try:
+            store = self._archive_store()
+            batches = store.read_all_batches(file)
+            if not batches:
+                return {"status": "error", "message": "归档不存在或为空"}
+
+            if mode == "latest":
+                rows = (batches[-1].get("messages") or [])
+                umo = batches[-1].get("umo", "")
+                cid = batches[-1].get("cid", "")
+            else:
+                rows = store.merge_history(file)
+                umo = batches[-1].get("umo", "")
+                cid = batches[-1].get("cid", "")
+
+            conv = Conversation(cid=cid, umo=umo,
+                                created_at=batches[-1].get("ts") or 0,
+                                updated_at=batches[-1].get("ts") or 0)
+            for i, r in enumerate(rows, 1):
+                conv.messages.append(_Msg(role=r.get("role", "unknown"),
+                                          content=r.get("content", ""),
+                                          index=i,
+                                          thinking=r.get("thinking", "") or ""))
+
+            incl = kwargs.get("include_thinking", cfg.get("include_thinking", False))
+            if isinstance(incl, str):
+                incl = incl.lower() in ("1", "true", "yes", "on")
+
+            content = render(fmt, [conv], {
+                "exported_at": time.time(),
+                "start": 0, "end": 0,
+                "range_text": f"归档还原（{len(batches)} 批）",
+                "include_thinking": bool(incl),
+            })
+            return {"status": "ok", "data": {
+                "filename": f"archive_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{fmt}",
+                "content": content,
+                "format": fmt,
+                "messages": len(rows),
+                "batches": len(batches),
+            }}
+        except Exception as e:
+            return {"status": "error", "message": f"归档导出失败: {e}",
+                    "traceback": traceback.format_exc()[-1000:]}
+
+    async def api_archive_delete(self, **kwargs):
+        file = str(kwargs.get("file") or "").strip()
+        if not file:
+            return {"status": "error", "message": "缺少 file 参数"}
+        ok = self._archive_store().delete(file)
+        return {"status": "ok", "data": {"deleted": ok}}
 
     async def api_debug(self):
         """诊断：把会话管理器的原始返回打出来。"""
