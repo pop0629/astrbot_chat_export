@@ -176,15 +176,32 @@ document.querySelectorAll("#formats .chip").forEach(b => {
   };
 });
 
-// 插件页面通过 bridge SDK 调用后端，endpoint 是相对路径
-const BV = window.AstrBotPluginView;
+// 插件页面通过 bridge SDK 调用后端，endpoint 是相对路径。
+// 注意：bridge 脚本由宿主注入在 </body> 之前，是异步加载的，
+// 本脚本执行时可能还没就绪，所以要做等待。
 const EP = { list: "list", gen: "generate" };
+
+function waitBridge(timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    (function poll() {
+      const bv = window.AstrBotPluginView || window.AstrBotPluginPage;
+      if (bv) return resolve(bv);
+      if (Date.now() - t0 > (timeoutMs || 8000)) {
+        return reject(new Error(
+          "插件 bridge 未加载。请确认是 AstrBot 4.26+ 且页面经插件入口打开。"
+        ));
+      }
+      setTimeout(poll, 60);
+    })();
+  });
+}
 
 async function loadList() {
   $("#list").innerHTML = '<div class="item"><div class="t"><div class="meta">加载中…</div></div></div>';
   try {
-    if (!BV) throw new Error("插件 bridge 未就绪，请刷新页面");
-    const j = await BV.apiGet(EP.list);
+    const bv = await waitBridge();
+    const j = await bv.apiGet(EP.list);
     if (!j || j.status !== "ok") throw new Error((j && j.message) || "接口返回异常");
     state.items = j.data.items || [];
     state.selected = new Set(state.items.map(x => x.id));
@@ -252,8 +269,8 @@ $("#go").onclick = async () => {
     if (state.items.length && state.selected.size !== state.items.length) {
       body.ids = JSON.stringify([...state.selected]);
     }
-    if (!BV) throw new Error("插件 bridge 未就绪，请刷新页面");
-    const j = await BV.apiPost(EP.gen, body);
+    const bv = await waitBridge();
+    const j = await bv.apiPost(EP.gen, body);
     if (!j || j.status !== "ok") throw new Error((j && j.message) || "生成失败");
     const d = j.data;
     const blob = new Blob([d.content], { type: "text/plain;charset=utf-8" });
