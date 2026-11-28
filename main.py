@@ -191,7 +191,16 @@ class ChatExportPlugin(Star):
             "end": end or 0,
             "range_text": _range_text(start, end),
         }
-        content = render(fmt, convs, meta)
+        try:
+            content = render(fmt, convs, meta)
+            summary = summarize(convs)
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            logger.error(f"[{PLUGIN_NAME}] generate 渲染失败: {e}\n{tb}")
+            return {"status": "error",
+                    "message": f"渲染失败: {type(e).__name__}: {e}",
+                    "traceback": tb[-1200:]}
         filename = f"chat_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{fmt}"
         return {
             "status": "ok",
@@ -199,7 +208,7 @@ class ChatExportPlugin(Star):
                 "filename": filename,
                 "content": content,
                 "format": fmt,
-                "summary": summarize(convs),
+                "summary": summary,
             },
         }
 
