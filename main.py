@@ -91,21 +91,22 @@ class ChatExportPlugin(Star):
         for item in raw_list or []:
             try:
                 cid = getattr(item, "cid", None) or getattr(item, "conversation_id", "")
-                content = getattr(item, "content", None)
+                # 不同版本字段不同：history（4.29.x）优先，回退 content
+                content = _pick_history(item)
                 created = _as_ts(getattr(item, "created_at", 0))
                 updated = _as_ts(getattr(item, "updated_at", 0))
                 umo = getattr(item, "user_id", "") or getattr(item, "unified_msg_origin", "")
 
-                # content 可能是空，需要单独取一次完整会话
-                if not content and cid:
+                # 列表里的 history 可能是空的，需要单独取一次完整会话
+                if not content and cid and umo:
                     try:
                         full = await cm.get_conversation(umo, cid)
                         if full is not None:
-                            content = getattr(full, "content", None)
+                            content = _pick_history(full)
                             created = _as_ts(getattr(full, "created_at", created)) or created
                             updated = _as_ts(getattr(full, "updated_at", updated)) or updated
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug(f"[{PLUGIN_NAME}] 取完整会话失败 {cid}: {e}")
 
                 conv = parse_conversation(str(cid), content, created, updated, str(umo))
                 if not conv.messages:
@@ -221,10 +222,17 @@ class ChatExportPlugin(Star):
                 step("first item type", True, type(first).__name__)
                 attrs = [a for a in dir(first) if not a.startswith("_")]
                 step("first item attrs", True, ", ".join(attrs[:25]))
-                for k in ("cid", "conversation_id", "content", "created_at", "updated_at", "user_id"):
+                for k in ("history", "content", "cid", "created_at", "updated_at", "user_id"):
                     v = getattr(first, k, "<missing>")
-                    if k == "content":
-                        step(f"  {k}", True, f"type={type(v).__name__} len={len(v) if hasattr(v,'__len__') else '?'}")
+                    if k in ("content", "history"):
+                        ln = len(v) if hasattr(v, "__len__") else "?"
+                        extra = ""
+                        if isinstance(v, list) and v:
+                            first = v[0]
+                            extra = f" first={type(first).__name__}"
+                            if isinstance(first, dict):
+                                extra += f" keys={list(first.keys())[:6]}"
+                        step(f"  {k}", True, f"type={type(v).__name__} len={ln}{extra}")
                     else:
                         step(f"  {k}", True, repr(v)[:100])
             info["count"] = len(raw) if hasattr(raw, "__len__") else -1
@@ -275,6 +283,21 @@ class ChatExportPlugin(Star):
 # --------------------------------------------------------------------------
 # 工具
 # --------------------------------------------------------------------------
+
+def _pick_history(obj) -> list | None:
+    """从会话对象里取出消息列表。
+
+    不同 AstrBot 版本字段不同：
+      - 4.29.x 用 history（list[dict]）
+      - 其它版本用 content（list[dict]）
+    content 若是字符串（占位值），视为无效。
+    """
+    for name in ("history", "content", "messages"):
+        v = getattr(obj, name, None)
+        if isinstance(v, list):
+            return v
+    return None
+
 
 def _as_ts(v) -> float:
     """把 datetime / int / float 统一成秒级时间戳。"""

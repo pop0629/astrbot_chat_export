@@ -148,6 +148,23 @@ class FakeCtx:
     def register_web_api(self, route, handler, methods, desc):
         self.registered.append(route)
 
+class HistoryConv:
+    """4.29.x 形态：消息在 history 里，content 是占位字符串。"""
+    def __init__(self, cid, hist, created, updated, umo):
+        self.cid = cid
+        self.history = hist
+        self.content = "conversation"   # 占位，非列表
+        self.created_at = created
+        self.updated_at = updated
+        self.user_id = umo
+
+history_conv = HistoryConv(
+    "h1",
+    [{"role": "user", "content": "history 里的消息"},
+     {"role": "assistant", "content": "收到"}],
+    now - 120, now - 60, "default:FriendMessage:9",
+)
+
 convs = [
     FakeConv("c1", [{"role": "user", "content": "今天的对话"},
                     {"role": "assistant", "content": "在"}],
@@ -192,6 +209,22 @@ async def run():
     # 不支持格式
     r = await p.api_generate(format="pdf")
     check("拒绝不支持的格式", r["status"] == "error", r.get("message"))
+
+    # history 字段形态（4.29.x）
+    ctx3 = FakeCtx(FakeCM([history_conv]))
+    p3 = ChatExportPlugin(ctx3, {})
+    await p3.initialize()
+    r = await p3.api_list()
+    check("history 形态能解析出会话", len(r["data"]["items"]) == 1,
+          r["data"]["items"])
+    check("history 形态消息数正确",
+          r["data"]["items"][0]["messages"] == 2,
+          r["data"]["items"][0]["messages"] if r["data"]["items"] else None)
+    r = await p3.api_generate(format="txt", preset="all")
+    check("history 形态能导出", r["status"] == "ok", r.get("message"))
+    check("导出内容含 history 消息",
+          "history 里的消息" in r["data"]["content"],
+          r["data"]["content"][:80] if r["status"] == "ok" else None)
 
     # 空结果
     ctx2 = FakeCtx(FakeCM([]))
