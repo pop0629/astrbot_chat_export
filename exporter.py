@@ -19,6 +19,7 @@ AstrBot 的会话存在 ConversationV2.content 里，是一个纯 JSON 列表：
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -56,12 +57,31 @@ class Conversation:
 _CONTENT_KEYS = ("content", "text", "message")
 
 
+_NOISE_PATTERNS = [
+    re.compile(r"<system_reminder>.*?</system_reminder>\s*", re.S | re.I),
+    re.compile(r"<system_reminder>[^<]*$", re.S | re.I),
+    re.compile(r"<[a-z_]*reminder[^>]*>.*?</[a-z_]*reminder>\s*", re.S | re.I),
+    re.compile(r"^\s*\[发送者：ID [^\]]*\]\s*$", re.M),
+]
+
+
+def _clean_text(text: str) -> str:
+    """去掉系统注入的噪声（system_reminder、发送者标记行等）。"""
+    if not text:
+        return ""
+    for pat in _NOISE_PATTERNS:
+        text = pat.sub("", text)
+    # 压掉多余空行
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def _extract_text(raw) -> str:
     """把各种 content 形态压成纯文本。"""
     if raw is None:
         return ""
     if isinstance(raw, str):
-        return raw
+        return _clean_text(raw)
     if isinstance(raw, list):
         parts = []
         for item in raw:
@@ -81,12 +101,12 @@ def _extract_text(raw) -> str:
                         parts.append("[语音]")
             elif isinstance(item, (int, float)):
                 parts.append(str(item))
-        return "\n".join(p for p in parts if p)
+        return _clean_text("\n".join(p for p in parts if p))
     if isinstance(raw, dict):
         for k in _CONTENT_KEYS:
             v = raw.get(k)
             if isinstance(v, str):
-                return v
+                return _clean_text(v)
         return ""
     return str(raw)
 

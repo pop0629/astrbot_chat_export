@@ -323,7 +323,12 @@ $("#go").onclick = async () => {
       throw new Error(m);
     }
     const d = j;
-    const blob = new Blob([d.content], { type: "text/plain;charset=utf-8" });
+    // 加 UTF-8 BOM：Windows 记事本、部分 iOS/安卓查看器不看 Content-Type，
+    // 没有 BOM 会按 GBK/Latin-1 解码导致中文乱码
+    const payload = d.format === "json" ? d.content : "\uFEFF" + d.content;
+    const mime = d.format === "json" ? "application/json;charset=utf-8"
+                                    : "text/plain;charset=utf-8";
+    const blob = new Blob([payload], { type: mime });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = d.filename;

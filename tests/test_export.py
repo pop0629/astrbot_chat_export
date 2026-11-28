@@ -264,6 +264,16 @@ async def run():
     r = await p2.api_generate(format="txt", preset="all")
     check("无数据时给出提示", r["status"] == "error", r.get("message"))
 
+    # 文本清洗
+    from exporter import _clean_text
+    t = ("[发送者：ID ABC]\n正文第一句\n"
+         "<system_reminder>Current datetime: 2026-11-28 (CST)</system_reminder>")
+    out = _clean_text(t)
+    check("清洗 system_reminder", "<system_reminder>" not in out, out)
+    check("清洗发送者标记", "发送者" not in out, out)
+    check("保留正文", "正文第一句" in out, out)
+    check("空串安全", _clean_text("") == "")
+
     print(f"\n--- 聊天导出: {ok}/{total} ---")
     return ok == total
 
