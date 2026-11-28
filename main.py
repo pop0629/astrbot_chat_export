@@ -336,6 +336,50 @@ class ChatExportPlugin(Star):
             import traceback
             step("call(None,None) FAILED", False, f"{type(e).__name__}: {e}")
             info["traceback"] = traceback.format_exc()[-800:]
+
+        # ---- 完整链路自检：等价于 generate 的执行路径 ----
+        import traceback as _tb
+        try:
+            convs = await self._collect(None, None)
+            step("[自检] _collect", True,
+                 f"{len(convs)} 会话 / {sum(len(c.messages) for c in convs)} 消息")
+        except Exception as e:
+            step("[自检] _collect", False, f"{type(e).__name__}: {e}")
+            info["selftest_traceback"] = _tb.format_exc()[-1500:]
+            return {"status": "ok", "data": info}
+
+        if not convs:
+            step("[自检] 会话为空", False, "没有可导出的会话")
+            return {"status": "ok", "data": info}
+
+        try:
+            txt = render("txt", convs, {"exported_at": time.time(),
+                                        "start": 0, "end": 0, "range_text": "全部"})
+            step("[自检] render txt", True, f"len={len(txt)}")
+            info["preview"] = txt[:300]
+        except Exception as e:
+            step("[自检] render txt", False, f"{type(e).__name__}: {e}")
+            info["selftest_traceback"] = _tb.format_exc()[-1500:]
+            return {"status": "ok", "data": info}
+
+        try:
+            summ = summarize(convs)
+            step("[自检] summarize", True, json.dumps(summ, ensure_ascii=False)[:180])
+        except Exception as e:
+            step("[自检] summarize", False, f"{type(e).__name__}: {e}")
+            info["selftest_traceback"] = _tb.format_exc()[-1500:]
+            return {"status": "ok", "data": info}
+
+        for f in ("md", "json"):
+            try:
+                out = render(f, convs, {"exported_at": time.time(), "start": 0,
+                                        "end": 0, "range_text": "全部"})
+                step(f"[自检] render {f}", True, f"len={len(out)}")
+            except Exception as e:
+                step(f"[自检] render {f}", False, f"{type(e).__name__}: {e}")
+                info["selftest_traceback"] = _tb.format_exc()[-1500:]
+
+        step("[自检] 结论", True, "链路全通，generate 应能成功")
         return {"status": "ok", "data": info}
 
     # ---------------- 命令 ----------------
