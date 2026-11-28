@@ -208,7 +208,7 @@ async def run():
     ctx = FakeCtx(FakeCM(convs))
     p = ChatExportPlugin(ctx, {})
     await p.initialize()
-    check("注册了 3 个 API 路由", len(ctx.registered) == 3, ctx.registered)
+    check("注册了 4 个 API 路由", len(ctx.registered) == 4, ctx.registered)
     check("路由带插件名前缀",
           all(r.startswith("/astrbot_chat_export/") for r in ctx.registered),
           ctx.registered)
