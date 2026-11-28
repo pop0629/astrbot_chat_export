@@ -158,6 +158,9 @@ async def run():
     p = ChatExportPlugin(ctx, {})
     await p.initialize()
     check("注册了两个 API 路由", len(ctx.registered) == 2, ctx.registered)
+    check("路由带插件名前缀",
+          all(r.startswith("/astrbot_chat_export/") for r in ctx.registered),
+          ctx.registered)
 
     # list
     r = await p.api_list()

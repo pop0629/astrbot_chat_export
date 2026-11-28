@@ -176,19 +176,16 @@ document.querySelectorAll("#formats .chip").forEach(b => {
   };
 });
 
-function apiBase() {
-  // 插件页面的 API 前缀由宿主注入，这里做兼容探测
-  const p = window.__ASTRBOT_PLUGIN_API_PREFIX__ || "/api/plugin";
-  const name = window.__ASTRBOT_PLUGIN_NAME__ || "astrbot_chat_export";
-  return `${p}/${name}`;
-}
+// 插件页面通过 bridge SDK 调用后端，endpoint 是相对路径
+const BV = window.AstrBotPluginView;
+const EP = { list: "list", gen: "generate" };
 
 async function loadList() {
   $("#list").innerHTML = '<div class="item"><div class="t"><div class="meta">加载中…</div></div></div>';
   try {
-    const r = await fetch(`${apiBase()}/chat_export/list`);
-    const j = await r.json();
-    if (j.status !== "ok") throw new Error(j.message || "接口返回异常");
+    if (!BV) throw new Error("插件 bridge 未就绪，请刷新页面");
+    const j = await BV.apiGet(EP.list);
+    if (!j || j.status !== "ok") throw new Error((j && j.message) || "接口返回异常");
     state.items = j.data.items || [];
     state.selected = new Set(state.items.map(x => x.id));
     renderList(j.data.summary);
@@ -255,13 +252,9 @@ $("#go").onclick = async () => {
     if (state.items.length && state.selected.size !== state.items.length) {
       body.ids = JSON.stringify([...state.selected]);
     }
-    const r = await fetch(`${apiBase()}/chat_export/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const j = await r.json();
-    if (j.status !== "ok") throw new Error(j.message || "生成失败");
+    if (!BV) throw new Error("插件 bridge 未就绪，请刷新页面");
+    const j = await BV.apiPost(EP.gen, body);
+    if (!j || j.status !== "ok") throw new Error((j && j.message) || "生成失败");
     const d = j.data;
     const blob = new Blob([d.content], { type: "text/plain;charset=utf-8" });
     const a = document.createElement("a");

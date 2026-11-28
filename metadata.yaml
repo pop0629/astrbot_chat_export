@@ -14,13 +14,14 @@ desc: |
 
   说明：AstrBot 的会话记录不保存单条消息的时间戳，
   因此时间段筛选按「会话的最后活动时间」判断，导出的文件里会注明。
-version: 1.0.0
+version: 1.0.1
 author: pop0629
 repo: https://github.com/pop0629/astrbot_chat_export
 astrbot_version: ">=4.24.2"
 views:
   - name: export
+    target: plugin_page
     title: 聊天记录导出
-    file: export.html
-    icon: download
-    description: 按时间段导出聊天记录
+    description: 按时间段导出聊天记录，支持 TXT / Markdown / JSON
+    version: 1
+    actions: []

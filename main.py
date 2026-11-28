@@ -38,13 +38,13 @@ class ChatExportPlugin(Star):
         # Web API 通过 context.register_web_api 注册
         try:
             self.context.register_web_api(
-                "/chat_export/list",
+                f"/{PLUGIN_NAME}/list",
                 self.api_list,
                 ["GET"],
                 "列出可导出的会话",
             )
             self.context.register_web_api(
-                "/chat_export/generate",
+                f"/{PLUGIN_NAME}/generate",
                 self.api_generate,
                 ["POST"],
                 "生成导出文件",
