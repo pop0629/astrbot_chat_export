@@ -300,6 +300,19 @@ async def run():
     js_p = _rd("json", [_c], {"include_thinking": False})
     check("json 默认无 thinking", '"thinking"' not in js_p)
 
+    # 钩子必须定义在 main.py（插件模块）里
+    # AstrBot 用 handler_module_path == 插件模块路径 精确匹配绑定实例，
+    # 放在子模块/Mixin 里的钩子永远不会触发。
+    import inspect as _ins
+    cls = type(p)
+    check("主类有归档钩子",
+          hasattr(cls, "archive_before_compact"),
+          [n for n in dir(cls) if "archive" in n])
+    fn = getattr(cls, "archive_before_compact", None)
+    mod = getattr(_ins.unwrap(fn), "__module__", "") if fn else ""
+    check("钩子定义在 main 模块", mod.endswith("main") or mod.endswith("__init__"), mod)
+    check("主类有 _archive_store", hasattr(cls, "_archive_store"))
+
     print(f"\n--- 聊天导出: {ok}/{total} ---")
     return ok == total
 

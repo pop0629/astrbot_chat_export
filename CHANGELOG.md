@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.2] - 2026-11-29
+
+### 修复
+- **归档钩子从未触发**（根因）：`archive_before_compact` 原先定义在 `hook.py` 的
+  `ArchiveHookMixin` 里。AstrBot 用
+  `handler.handler_module_path == 插件模块路径`（**精确相等**）来把装饰器注册的
+  钩子绑定到插件实例，而子模块里的函数 `__module__` 是 `xxx.hook`，
+  永远匹配不上 `xxx`，钩子因此从未执行 —— 归档目录始终为空，
+  思考内容自然也无从体现。
+  - 钩子、`_archive_store`、`_resolve_umo` / `_resolve_cid` 全部移入 `main.py`
+  - 删除 `hook.py`
+  - 新增回归测试：断言钩子定义在插件主模块
+
+- **POST body 读不到**：`_call_view(view_func, path_params)` 只传 URL 占位符，
+  请求体不进 `kwargs`，导致 `format` / `file` / `include_thinking` / `mode`
+  全部失效，只能吃配置默认值（`include_thinking` 默认 false）。
+  - 新增 `_read_body()`，优先从 quart 兼容上下文取 JSON，兜底 starlette
+  - `generate` / `archive/export` / `archive/delete` 三个 POST 接口统一补齐
+
+### 测试
+- 导出 68 → 71 项，新增钩子位置回归用例。
+
+
 ## [1.3.1] - 2026-11-29
 
 ### 修复

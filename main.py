@@ -30,15 +30,161 @@ from .exporter import (
 PLUGIN_NAME = "astrbot_chat_export"
 
 
-from .hook import ArchiveHookMixin
+async def _read_body(kwargs: dict) -> dict:
+    """读取 POST body。
+
+    AstrBot 的 `_call_view(view_func, path_params)` 只把 URL 占位符作为 kwargs
+    传入，请求体不会自动进入参数。这里从请求上下文补齐。
+    """
+    merged = dict(kwargs or {})
+    if merged:
+        return merged
+
+    # 1) quart 兼容上下文（asgi_runtime 会构造 quart test request）
+    try:
+        from quart import request as qreq
+        try:
+            data = await qreq.get_json(silent=True)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    # 2) 兜底：starlette 请求对象
+    try:
+        from astrbot.dashboard.asgi_runtime import _request_var
+        req = _request_var.get()
+        if req is not None:
+            data = await req.json()
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+
+    return {}
 
 
-class ChatExportPlugin(ArchiveHookMixin, Star):
+def _resolve_umo(req, event) -> str:
+    """尽力取出会话标识。"""
+    for getter in (
+        lambda: getattr(event, "unified_msg_origin", None),
+        lambda: getattr(req, "session_id", None),
+    ):
+        try:
+            v = getter()
+            if v:
+                return str(v)
+        except Exception:
+            continue
+    conv = getattr(req, "conversation", None)
+    if conv is not None:
+        try:
+            v = getattr(conv, "user_id", None) or getattr(conv, "unified_msg_origin", None)
+            if v:
+                return str(v)
+        except Exception:
+            pass
+    return "unknown"
+
+
+def _resolve_cid(req, event, umo: str) -> str:
+    conv = getattr(req, "conversation", None)
+    if conv is not None:
+        try:
+            v = getattr(conv, "cid", None) or getattr(conv, "conversation_id", None)
+            if v:
+                return str(v)
+        except Exception:
+            pass
+    try:
+        cm = getattr(event, "context", None)
+    except Exception:
+        cm = None
+    return f"session:{umo.split(':')[-1] if umo else 'unknown'}"
+
+
+class ChatExportPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context, config or {})
         self.cfg = config or {}
         self._archive_root = None
         self._last_count = {}
+
+    # ---------------- 压缩前归档钩子 ----------------
+    # 注意：钩子必须定义在插件主类所在模块（main.py），
+    # AstrBot 用 handler_module_path == 插件模块路径 精确匹配来绑定实例，
+    # 放在 hook.py 里的 Mixin 方法不会被绑定，钩子永不触发。
+
+    def _archive_store(self):
+        """归档存储实例（惰性初始化）。"""
+        from .archive import ArchiveStore
+        root = getattr(self, "_archive_root", None)
+        if not root:
+            try:
+                from astrbot.core.star.star_tools import StarTools
+                root = str(StarTools.get_data_dir(PLUGIN_NAME))
+            except Exception:
+                try:
+                    from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+                    root = f"{get_astrbot_data_path()}/plugin_data/{PLUGIN_NAME}"
+                except Exception:
+                    root = "/tmp/astrbot_chat_export"
+            self._archive_root = root
+        return ArchiveStore(
+            root=root,
+            max_batches=int((getattr(self, "cfg", {}) or {}).get(
+                "archive_max_batches", 200)),
+        )
+
+    @filter.on_llm_request()
+    async def archive_before_compact(self, event, req):
+        """每次请求前把完整历史快照存盘。压缩后就再也看不到了。"""
+        cfg = getattr(self, "cfg", {}) or {}
+        if not cfg.get("archive_enabled", True):
+            return
+
+        try:
+            contexts = getattr(req, "contexts", None)
+            if not contexts:
+                return
+
+            umo = _resolve_umo(req, event)
+            cid = _resolve_cid(req, event, umo)
+            key = f"{umo}|{cid}"
+
+            now = time.time()
+            last = _LAST_SNAP.get(key, 0.0)
+            if _MIN_INTERVAL and now - last < _MIN_INTERVAL:
+                return
+
+            # 快照前先数一下，判断这一轮是否触发了压缩
+            store = self._archive_store()
+            before = len(contexts)
+
+            res = store.snapshot(umo, cid, contexts, reason="pre_compact")
+            _LAST_SNAP[key] = now
+
+            if res is None:
+                return
+
+            # 连续两批条数变少 = 上一轮之后发生了截断/压缩
+            prev = getattr(self, "_last_count", {})
+            prev_n = prev.get(key)
+            if prev_n and before < prev_n:
+                logger.info(
+                    f"[{PLUGIN_NAME}] 检测到上下文收缩 {prev_n} -> {before} 条，"
+                    f"已归档 {res['count']} 条到 {res['path']}"
+                )
+            prev[key] = before
+            self._last_count = prev
+        except Exception as e:
+            # 归档失败绝不影响聊天
+            try:
+                logger.debug(f"[{PLUGIN_NAME}] archive hook skipped: {e}")
+            except Exception:
+                pass
 
     async def initialize(self):
         # Web API 通过 context.register_web_api 注册
@@ -179,6 +325,7 @@ class ChatExportPlugin(ArchiveHookMixin, Star):
 
     async def api_generate(self, **kwargs):
         """生成导出文件内容，前端拿到后自己触发下载。"""
+        kwargs = await _read_body(kwargs)
         cfg = getattr(self, "cfg", {}) or {}
         fmt = str(kwargs.get("format") or "txt").lower()
         if fmt not in ("txt", "md", "json"):
@@ -314,6 +461,7 @@ class ChatExportPlugin(ArchiveHookMixin, Star):
         """导出某个归档会话。默认合并全部批次，还原跨压缩的完整历史。"""
         from .exporter import Conversation, Message as _Msg
         import traceback
+        kwargs = await _read_body(kwargs)
         cfg = getattr(self, "cfg", {}) or {}
         file = str(kwargs.get("file") or "").strip()
         fmt = str(kwargs.get("format") or "txt").lower()
@@ -369,6 +517,7 @@ class ChatExportPlugin(ArchiveHookMixin, Star):
                     "traceback": traceback.format_exc()[-1000:]}
 
     async def api_archive_delete(self, **kwargs):
+        kwargs = await _read_body(kwargs)
         file = str(kwargs.get("file") or "").strip()
         if not file:
             return {"status": "error", "message": "缺少 file 参数"}
