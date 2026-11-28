@@ -352,6 +352,7 @@ async function loadArchives() {
         <div class="t">
           <div>${esc(a.cid || a.file)}</div>
           <div class="meta">${a.batches} 批 · 峰值 ${a.peak_messages} 条 · 新增 ${a.total_new} 条 · ${fmtSize(a.size)} · ${fmtTs(a.last_ts)}</div>
+          ${a.thinking_messages ? `<div class="meta">含思考 ${a.thinking_messages} 条</div>` : ""}
           <div class="meta">${esc(a.umo || "")}</div>
         </div>
       </label>`).join("");

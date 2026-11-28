@@ -10,6 +10,7 @@ AstrBot 的 ContextManager.process() 会按 max_context_length / max_context_tok
 - 只读快照，不干预请求流程，任何异常都吞掉（绝不因为归档失败影响聊天）。
 - 按 (umo, cid) 聚合，每轮追加，自动去重，避免同一段历史反复写。
 - 单个会话一个 JSONL 文件，行数即批次，便于按时间检索。
+- 思考内容与正文一起存，导出时再由 include_thinking 决定是否输出。
 """
 
 from __future__ import annotations
@@ -21,43 +22,77 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+_CONTENT_KEYS = ("content", "text", "message")
+_THINK_KEYS = ("thinking", "reasoning_content", "reasoning", "thought")
+_THINK_TYPES = ("thinking", "reasoning", "thought")
 
-def text_of(raw: Any) -> str:
-    """把 AstrBot 的 content 形态压成纯文本。"""
+
+def _is_think_part(item: dict) -> bool:
+    if item.get("type") in _THINK_TYPES:
+        return True
+    for k in _THINK_KEYS:
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return True
+    return False
+
+
+def extract_parts(raw: Any) -> tuple[str, str]:
+    """拆出 (正文, 思考)。"""
     if raw is None:
-        return ""
+        return "", ""
     if isinstance(raw, str):
-        return raw
+        return raw, ""
+    if isinstance(raw, dict):
+        msgs = raw.get("messages")
+        if isinstance(msgs, list):
+            return extract_parts(msgs)
+        if _is_think_part(raw):
+            for k in _THINK_KEYS + _CONTENT_KEYS:
+                v = raw.get(k)
+                if isinstance(v, str) and v.strip():
+                    return "", v
+            return "", ""
+        for k in _CONTENT_KEYS:
+            v = raw.get(k)
+            if isinstance(v, str):
+                return v, ""
+        return "", ""
     if isinstance(raw, list):
-        parts = []
+        body, think = [], []
         for item in raw:
             if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                for k in ("content", "text", "message"):
+                body.append(item)
+                continue
+            if isinstance(item, dict):
+                if _is_think_part(item):
+                    for k in _THINK_KEYS + _CONTENT_KEYS:
+                        v = item.get(k)
+                        if isinstance(v, str) and v.strip():
+                            think.append(v)
+                            break
+                    continue
+                for k in _CONTENT_KEYS:
                     v = item.get(k)
                     if isinstance(v, str) and v:
-                        parts.append(v)
+                        body.append(v)
                         break
                 else:
                     t = item.get("type")
                     if t in ("image_url", "image"):
-                        parts.append("[图片]")
+                        body.append("[图片]")
                     elif t in ("audio", "input_audio"):
-                        parts.append("[语音]")
-            elif isinstance(item, (int, float)):
-                parts.append(str(item))
-        return "\n".join(p for p in parts if p)
-    if isinstance(raw, dict):
-        for k in ("content", "text", "message"):
-            v = raw.get(k)
-            if isinstance(v, str):
-                return v
-        msgs = raw.get("messages")
-        if isinstance(msgs, list):
-            return "\n".join(text_of(m) for m in msgs)
-        return ""
-    return str(raw)
+                        body.append("[语音]")
+                continue
+            if isinstance(item, (int, float)):
+                body.append(str(item))
+        return "\n".join(p for p in body if p), "\n".join(p for p in think if p)
+    return str(raw), ""
+
+
+def text_of(raw: Any) -> str:
+    """只取正文（保持向后兼容）。"""
+    return extract_parts(raw)[0]
 
 
 def msg_sig(role: str, content: str) -> str:
@@ -103,14 +138,32 @@ class ArchiveStore:
         for item in contexts:
             if isinstance(item, dict):
                 role = str(item.get("role") or "unknown").strip().lower()
-                content = text_of(item.get("content"))
+                body, think = extract_parts(item.get("content"))
+                # 思考也可能挂在消息层级（reasoning_content 等）
+                if not think:
+                    for k in _THINK_KEYS:
+                        v = item.get(k)
+                        if isinstance(v, str) and v.strip():
+                            think = v
+                            break
             else:
                 role = str(getattr(item, "role", "unknown") or "unknown").lower()
-                content = text_of(getattr(item, "content", item))
-            if not (content or "").strip():
+                body, think = extract_parts(getattr(item, "content", item))
+                if not think:
+                    for k in _THINK_KEYS:
+                        v = getattr(item, k, None)
+                        if isinstance(v, str) and v.strip():
+                            think = v
+                            break
+
+            if not (body or "").strip() and not (think or "").strip():
                 continue
-            msgs.append({"role": role, "content": content, "sig": msg_sig(role, content)})
-            total += len(content)
+
+            rec = {"role": role, "content": body, "sig": msg_sig(role, body)}
+            if think:
+                rec["thinking"] = think
+            msgs.append(rec)
+            total += len(body) + len(think or "")
             if total > self.max_chars_per_batch:
                 break
 
@@ -140,7 +193,27 @@ class ArchiveStore:
         cur_sigs = [m["sig"] for m in msgs]
 
         if batches and set(cur_sigs) == seen_last_sigs:
-            return None
+            # 内容相同，但可能是后补的思考内容 —— 仍需落盘以便合并时补齐
+            has_think = any(m.get("thinking") for m in msgs)
+            prev_think = False
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            rec = json.loads(line)
+                        except Exception:
+                            continue
+                        if any(m.get("thinking")
+                               for m in (rec.get("messages") or [])):
+                            prev_think = True
+                            break
+            except Exception:
+                pass
+            if not has_think or prev_think:
+                return None
 
         new_count = len(set(cur_sigs) - seen_last_sigs) if batches else len(cur_sigs)
 
@@ -203,6 +276,7 @@ class ArchiveStore:
                 umo = ""
                 cid = ""
                 total_new = 0
+                think_count = 0
                 with open(path, "r", encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
@@ -218,6 +292,9 @@ class ArchiveStore:
                         total_new += rec.get("new") or 0
                         umo = rec.get("umo") or umo
                         cid = rec.get("cid") or cid
+                        for m in rec.get("messages") or []:
+                            if m.get("thinking"):
+                                think_count += 1
                 if not batches:
                     continue
                 out.append({
@@ -227,6 +304,7 @@ class ArchiveStore:
                     "batches": batches,
                     "peak_messages": max_count,
                     "total_new": total_new,
+                    "thinking_messages": think_count,
                     "size": size,
                     "last_ts": last_ts,
                 })
@@ -277,20 +355,30 @@ class ArchiveStore:
         return out
 
     def merge_history(self, file: str) -> list[dict]:
-        """把多个批次按出现顺序合并去重，得到跨压缩的完整消息序列。"""
+        """把多个批次按出现顺序合并去重，得到跨压缩的完整消息序列。
+
+        同一消息在后续批次里多了 thinking 时，会补进已合并的条目。
+        """
         batches = self.read_all_batches(file)
         if not batches:
             return []
-        seen: set[str] = set()
+        seen: dict[str, int] = {}
         merged: list[dict] = []
         for rec in batches:
             for m in rec.get("messages") or []:
                 sig = m.get("sig") or msg_sig(m.get("role", ""), m.get("content", ""))
                 if sig in seen:
+                    idx = seen[sig]
+                    # 后来的批次补上了思考内容
+                    if m.get("thinking") and not merged[idx].get("thinking"):
+                        merged[idx]["thinking"] = m["thinking"]
                     continue
-                seen.add(sig)
-                merged.append({"role": m.get("role", "unknown"),
-                               "content": m.get("content", "")})
+                seen[sig] = len(merged)
+                merged.append({
+                    "role": m.get("role", "unknown"),
+                    "content": m.get("content", ""),
+                    "thinking": m.get("thinking", "") or "",
+                })
         return merged
 
     def delete(self, file: str) -> bool:

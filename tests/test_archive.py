@@ -89,6 +89,32 @@ def main():
         check("text_of 列表", text_of([{"type": "text", "text": "a"}]) == "a")
         check("text_of 图片", text_of([{"type": "image_url"}]) == "[图片]")
 
+        # 9b. 思考内容归档
+        think_ctx = [
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "内部推理过程"},
+                {"type": "text", "text": "对外回答"}]},
+            {"role": "assistant", "content": "第二条",
+             "reasoning_content": "消息层思考"},
+        ]
+        store.snapshot("umo2", "cid2", think_ctx)
+        f2 = os.path.basename(store._path("umo2", "cid2"))
+        merged2 = store.merge_history(f2)
+        check("归档保留思考", len(merged2) == 2, merged2)
+        check("content 段思考", merged2[0]["thinking"] == "内部推理过程", merged2[0])
+        check("正文不受影响", merged2[0]["content"] == "对外回答", merged2[0])
+        check("消息层思考", merged2[1]["thinking"] == "消息层思考", merged2[1])
+        items2 = store.list_archives()
+        hit = [x for x in items2 if x["umo"] == "umo2"]
+        check("列表统计思考条数", hit and hit[0]["thinking_messages"] == 2, hit)
+
+        # 9c. 后续批次补思考
+        store.snapshot("umo3", "cid3", msgs(("assistant", "答")))
+        store.snapshot("umo3", "cid3", [
+            {"role": "assistant", "content": "答", "reasoning_content": "补上的思考"}])
+        merged3 = store.merge_history(os.path.basename(store._path("umo3", "cid3")))
+        check("后批补齐思考", merged3[0].get("thinking") == "补上的思考", merged3)
+
         # 10. 空输入
         check("空上下文返回 None", store.snapshot("u", "c", []) is None)
         check("全空消息返回 None",
