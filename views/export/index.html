@@ -136,6 +136,7 @@
       <button class="chip" id="selNone">全不选</button>
       <button class="chip" id="reload">刷新列表</button>
       <button class="chip" id="diag">诊断</button>
+      <button class="chip" id="selftest">自检</button>
     </div>
     <div class="list" id="list">
       <div class="item"><div class="t"><div class="meta">加载中…</div></div></div>
@@ -180,7 +181,7 @@ document.querySelectorAll("#formats .chip").forEach(b => {
 // 插件页面通过 bridge SDK 调用后端，endpoint 是相对路径。
 // bridge 脚本由宿主注入在 body 末尾，是异步加载的，
 // 本脚本执行时可能还没就绪，所以要做等待。
-const EP = { list: "list", gen: "generate" };
+const EP = { list: "list", gen: "generate", selftest: "selftest" };
 
 function waitBridge(timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -267,6 +268,29 @@ $("#diag").onclick = async () => {
     box.innerHTML = `<div class="item"><div class="t"><div class="meta">诊断失败：${esc(e.message)}</div></div></div>`;
   }
 };
+
+async function runSelftest() {
+  const box = $("#list");
+  box.innerHTML = '<div class="item"><div class="t"><div class="meta">自检中…</div></div></div>';
+  try {
+    const bv = await waitBridge();
+    const j = await bv.apiGet(EP.selftest);
+    const steps = (j && j.data && j.data.steps) || [];
+    let html = steps.map(st =>
+      `<div class="meta">${st.ok ? "✓" : "✗"} ${esc(st.name)}${st.detail ? "  →  " + esc(st.detail) : ""}</div>`
+    ).join("");
+    if (j && j.traceback) {
+      html += `<div class="meta" style="white-space:pre-wrap;color:#c33">${esc(j.traceback)}</div>`;
+    }
+    if (j && j.data && j.data.preview) {
+      html += `<div class="meta" style="white-space:pre-wrap;opacity:.7">${esc(j.data.preview)}</div>`;
+    }
+    box.innerHTML = `<div class="item"><div class="t">${html || "（无返回）"}</div></div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="item"><div class="t"><div class="meta">自检失败：${esc(e.message)}</div></div></div>`;
+  }
+}
+$("#selftest").onclick = runSelftest;
 
 function showMsg(text, ok) {
   const m = $("#msg");

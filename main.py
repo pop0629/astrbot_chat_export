@@ -51,6 +51,12 @@ class ChatExportPlugin(Star):
                 "生成导出文件",
             )
             self.context.register_web_api(
+                f"/{PLUGIN_NAME}/selftest",
+                self.api_selftest,
+                ["GET"],
+                "端到端自检",
+            )
+            self.context.register_web_api(
                 f"/{PLUGIN_NAME}/debug",
                 self.api_debug,
                 ["GET"],
@@ -211,6 +217,58 @@ class ChatExportPlugin(Star):
                 "summary": summary,
             },
         }
+
+    async def api_selftest(self):
+        """端到端自检：按 generate 的真实路径跑一遍，逐步返回结果。"""
+        import traceback
+        steps = []
+        def step(name, ok, detail=""):
+            steps.append({"name": name, "ok": bool(ok), "detail": str(detail)[:400]})
+
+        out = {"status": "ok", "data": {"steps": steps}}
+        fmt = "txt"
+        try:
+            convs = await self._collect(None, None)
+            step("_collect", True, f"{len(convs)} 个会话, "
+                 f"{sum(len(c.messages) for c in convs)} 条消息")
+        except Exception as e:
+            step("_collect", False, f"{type(e).__name__}: {e}")
+            out["traceback"] = traceback.format_exc()[-1500:]
+            return out
+
+        if not convs:
+            step("会话为空", False, "没有可导出的会话")
+            return out
+
+        meta = {"exported_at": time.time(), "start": 0, "end": 0, "range_text": "全部"}
+        try:
+            content = render(fmt, convs, meta)
+            step("render", True, f"len={len(content)}")
+            out["data"]["preview"] = content[:300]
+        except Exception as e:
+            step("render", False, f"{type(e).__name__}: {e}")
+            out["traceback"] = traceback.format_exc()[-1500:]
+            return out
+
+        try:
+            summary = summarize(convs)
+            step("summarize", True, json.dumps(summary, ensure_ascii=False)[:200])
+        except Exception as e:
+            step("summarize", False, f"{type(e).__name__}: {e}")
+            out["traceback"] = traceback.format_exc()[-1500:]
+            return out
+
+        try:
+            import json as _j
+            _j.dumps({"content": content, "summary": summary}, ensure_ascii=False)
+            step("JSON 序列化", True, "ok")
+        except Exception as e:
+            step("JSON 序列化", False, f"{type(e).__name__}: {e}")
+            out["traceback"] = traceback.format_exc()[-1500:]
+            return out
+
+        step("端到端", True, "全部通过，generate 应该能成功")
+        return out
 
     async def api_debug(self):
         """诊断：把会话管理器的原始返回打出来。"""

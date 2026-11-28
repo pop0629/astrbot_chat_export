@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.4] - 2026-11-29
+
+### 新增
+- **端到端自检接口** `/{plugin}/selftest` + 页面「自检」按钮。
+  按 generate 的真实路径依次跑 `_collect` → `render` → `summarize` → JSON 序列化，
+  每步返回成败、耗时结果、失败堆栈和内容预览，一眼看出崩在哪一环。
+
+### 说明
+- 读 AstrBot v4.29.4 源码确认：`_call_view(view_func, path_params)` 只传 URL
+  占位符，**不传 query 和 POST body**。路由没有 `{xxx}` 占位符时 handler 收到空 kwargs。
+
+
 ## [1.1.3] - 2026-11-29
 
 ### 修复
