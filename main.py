@@ -130,7 +130,9 @@ class ChatExportPlugin(Star):
         except Exception as e:
             import traceback
             logger.error(f"[{PLUGIN_NAME}] list 采集失败: {e}\n{traceback.format_exc()}")
-            return {"status": "error", "message": f"采集失败: {type(e).__name__}: {e}"}
+            return {"status": "error",
+                    "message": f"采集失败: {type(e).__name__}: {e}",
+                    "traceback": traceback.format_exc()[-1200:]}
         items = [
             {
                 "id": c.cid,
@@ -173,7 +175,9 @@ class ChatExportPlugin(Star):
         except Exception as e:
             import traceback
             logger.error(f"[{PLUGIN_NAME}] generate 采集失败: {e}\n{traceback.format_exc()}")
-            return {"status": "error", "message": f"采集失败: {type(e).__name__}: {e}"}
+            return {"status": "error",
+                    "message": f"采集失败: {type(e).__name__}: {e}",
+                    "traceback": traceback.format_exc()[-1200:]}
         if isinstance(only_ids, list) and only_ids:
             wanted = {str(x) for x in only_ids}
             convs = [c for c in convs if c.cid in wanted]
@@ -237,6 +241,30 @@ class ChatExportPlugin(Star):
                     else:
                         step(f"  {k}", True, repr(v)[:100])
             info["count"] = len(raw) if hasattr(raw, "__len__") else -1
+
+            # 用实际解析逻辑跑一遍，看能解析出多少消息
+            if raw:
+                try:
+                    first = raw[0]
+                    msgs = _pick_history(first)
+                    step("pick_history 结果", msgs is not None,
+                         f"{len(msgs) if msgs else 0} 条" + (f" first={msgs[0]}" if msgs else " (None)"))
+                    conv = parse_conversation(
+                        getattr(first, "cid", "?"), msgs,
+                        _as_ts(getattr(first, "created_at", 0)),
+                        _as_ts(getattr(first, "updated_at", 0)),
+                        getattr(first, "user_id", ""))
+                    step("parse_conversation 结果", True,
+                         f"{len(conv.messages)} 条, 标题={conv.title!r}")
+                    if conv.messages:
+                        m = conv.messages[0]
+                        step("首条消息", True, f"role={m.role} content={m.content[:50]!r}")
+                    else:
+                        step("首条消息", False, "消息为空")
+                except Exception as e:
+                    import traceback
+                    step("解析失败", False, f"{type(e).__name__}: {e}")
+                    info["parse_traceback"] = traceback.format_exc()[-600:]
         except Exception as e:
             import traceback
             step("call(None,None) FAILED", False, f"{type(e).__name__}: {e}")

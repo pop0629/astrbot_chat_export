@@ -208,7 +208,7 @@ async function loadList() {
     state.selected = new Set(state.items.map(x => x.id));
     renderList(j.data.summary);
   } catch (e) {
-    $("#list").innerHTML = `<div class="item"><div class="t"><div class="meta">加载失败：${e.message}</div></div></div>`;
+    $("#list").innerHTML = `<div class="item"><div class="t"><div class="meta" style="white-space:pre-wrap">加载失败：${esc(e.message)}</div></div></div>`;
   }
 }
 
@@ -302,6 +302,7 @@ $("#go").onclick = async () => {
     showMsg(`已导出 ${d.summary.conversations} 个会话、${d.summary.messages} 条消息 → ${d.filename}`, true);
   } catch (e) {
     showMsg("导出失败：" + e.message, false);
+    console.error("[chat_export] generate failed:", e);
   } finally {
     btn.disabled = false;
     btn.textContent = old;
