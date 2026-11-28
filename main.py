@@ -1,0 +1,251 @@
+"""AstrBot 聊天记录导出插件。
+
+在 AstrBot WebUI 的插件页面里选择时间段和格式，直接在浏览器下载。
+
+数据来源是 conversation_manager。注意：AstrBot 的会话记录不保存单条消息
+的时间戳，因此时间段筛选作用于「会话」，导出的文件里会写明这一点。
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+from datetime import datetime
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star
+
+from .exporter import (
+    parse_conversation,
+    in_range,
+    parse_date,
+    preset_range,
+    render,
+    summarize,
+)
+
+PLUGIN_NAME = "astrbot_chat_export"
+
+
+class ChatExportPlugin(Star):
+    def __init__(self, context: Context, config: dict | None = None):
+        super().__init__(context, config or {})
+        self.cfg = config or {}
+
+    async def initialize(self):
+        # Web API 通过 context.register_web_api 注册
+        try:
+            self.context.register_web_api(
+                "/chat_export/list",
+                self.api_list,
+                ["GET"],
+                "列出可导出的会话",
+            )
+            self.context.register_web_api(
+                "/chat_export/generate",
+                self.api_generate,
+                ["POST"],
+                "生成导出文件",
+            )
+            logger.info(f"[{PLUGIN_NAME}] web api registered")
+        except Exception as e:
+            logger.warning(f"[{PLUGIN_NAME}] 注册 web api 失败: {e}")
+        logger.info(f"[{PLUGIN_NAME}] loaded")
+
+    # ---------------- 数据采集 ----------------
+
+    async def _collect(self, start: float | None, end: float | None) -> list:
+        """从 AstrBot 拉取会话并转成内部结构。"""
+        try:
+            cm = self.context.conversation_manager
+        except Exception as e:
+            logger.warning(f"[{PLUGIN_NAME}] 无法获取 conversation_manager: {e}")
+            return []
+
+        convs = []
+        try:
+            raw_list = await cm.get_conversations(None, None)
+        except Exception as e:
+            logger.warning(f"[{PLUGIN_NAME}] 列出会话失败: {e}")
+            return []
+
+        for item in raw_list or []:
+            try:
+                cid = getattr(item, "cid", None) or getattr(item, "conversation_id", "")
+                content = getattr(item, "content", None)
+                created = _as_ts(getattr(item, "created_at", 0))
+                updated = _as_ts(getattr(item, "updated_at", 0))
+                umo = getattr(item, "user_id", "") or getattr(item, "unified_msg_origin", "")
+
+                # content 可能是空，需要单独取一次完整会话
+                if not content and cid:
+                    try:
+                        full = await cm.get_conversation(umo, cid)
+                        if full is not None:
+                            content = getattr(full, "content", None)
+                            created = _as_ts(getattr(full, "created_at", created)) or created
+                            updated = _as_ts(getattr(full, "updated_at", updated)) or updated
+                    except Exception:
+                        pass
+
+                conv = parse_conversation(str(cid), content, created, updated, str(umo))
+                if not conv.messages:
+                    continue
+                if in_range(conv, start, end):
+                    convs.append(conv)
+            except Exception as e:
+                logger.debug(f"[{PLUGIN_NAME}] 解析会话失败: {e}")
+                continue
+
+        convs.sort(key=lambda c: (c.created_at or 0), reverse=True)
+        return convs
+
+    # ---------------- Web API ----------------
+
+    async def api_list(self):
+        """返回可选会话列表与统计。"""
+        convs = await self._collect(None, None)
+        items = [
+            {
+                "id": c.cid,
+                "title": c.title,
+                "umo": c.umo,
+                "created_at": c.created_at,
+                "updated_at": c.updated_at,
+                "created_text": _fmt(c.created_at),
+                "updated_text": _fmt(c.updated_at),
+                "messages": len(c.messages),
+            }
+            for c in convs
+        ]
+        return {"status": "ok", "data": {"items": items, "summary": summarize(convs)}}
+
+    async def api_generate(self, **kwargs):
+        """生成导出文件内容，前端拿到后自己触发下载。"""
+        fmt = str(kwargs.get("format") or "txt").lower()
+        if fmt not in ("txt", "md", "json"):
+            return {"status": "error", "message": "不支持的格式"}
+
+        start = _to_ts(kwargs.get("start"))
+        end = _to_ts(kwargs.get("end"), end_of_day=True)
+
+        preset = str(kwargs.get("preset") or "").strip()
+        if preset and preset != "custom":
+            rng = preset_range(preset)
+            if rng:
+                start, end = rng
+
+        only_ids = kwargs.get("ids")
+        if isinstance(only_ids, str):
+            try:
+                only_ids = json.loads(only_ids)
+            except Exception:
+                only_ids = None
+
+        convs = await self._collect(start, end)
+        if isinstance(only_ids, list) and only_ids:
+            wanted = {str(x) for x in only_ids}
+            convs = [c for c in convs if c.cid in wanted]
+
+        if not convs:
+            return {"status": "error", "message": "所选范围内没有可导出的聊天记录"}
+
+        meta = {
+            "exported_at": time.time(),
+            "start": start or 0,
+            "end": end or 0,
+            "range_text": _range_text(start, end),
+        }
+        content = render(fmt, convs, meta)
+        filename = f"chat_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.{fmt}"
+        return {
+            "status": "ok",
+            "data": {
+                "filename": filename,
+                "content": content,
+                "format": fmt,
+                "summary": summarize(convs),
+            },
+        }
+
+    # ---------------- 命令 ----------------
+
+    @filter.command("export")
+    async def cmd_export(self, event: AstrMessageEvent):
+        """快速导出：/export [today|yesterday|week|month|all] [txt|md|json]"""
+        raw = (getattr(event, "message_str", "") or "").strip()
+        parts = raw.split()[1:] if len(raw.split()) > 1 else []
+        preset = "all"
+        fmt = "txt"
+        for p in parts:
+            low = p.lower()
+            if low in ("today", "yesterday", "week", "month", "all"):
+                preset = low
+            elif low in ("txt", "md", "json"):
+                fmt = low
+
+        rng = preset_range(preset)
+        start, end = rng if rng else (None, None)
+        convs = await self._collect(start, end)
+        if not convs:
+            yield event.plain_result("所选范围内没有可导出的聊天记录。")
+            return
+
+        meta = {"exported_at": time.time(), "start": start or 0, "end": end or 0,
+                "range_text": _range_text(start, end)}
+        content = render(fmt, convs, meta)
+        s = summarize(convs)
+        tip = (
+            f"已生成 {len(convs)} 个会话、{s['messages']} 条消息。\n"
+            f"完整导出（含文件下载）请在 WebUI 插件页面操作。\n"
+            f"以下为预览（前 1500 字）：\n\n{content[:1500]}"
+        )
+        yield event.plain_result(tip)
+
+    async def terminate(self):
+        pass
+
+
+# --------------------------------------------------------------------------
+# 工具
+# --------------------------------------------------------------------------
+
+def _as_ts(v) -> float:
+    """把 datetime / int / float 统一成秒级时间戳。"""
+    if not v:
+        return 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, datetime):
+        return v.timestamp()
+    return 0.0
+
+
+def _to_ts(v, end_of_day: bool = False) -> float | None:
+    if v in (None, "", 0):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip()
+    if s.isdigit():
+        return float(s)
+    return parse_date(s, end_of_day=end_of_day)
+
+
+def _fmt(ts: float) -> str:
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _range_text(start, end) -> str:
+    if not start and not end:
+        return "全部时间"
+    a = _fmt(start) if start else "最早"
+    b = _fmt(end) if end else "现在"
+    return f"{a} ~ {b}"

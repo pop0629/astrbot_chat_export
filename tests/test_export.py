@@ -1,0 +1,199 @@
+"""聊天记录导出插件测试。
+
+覆盖：
+  1. 核心渲染（txt/md/json）
+  2. 会话解析（含多模态）
+  3. 时间筛选（预设 + 自定义）
+  4. 插件 API（模拟 conversation_manager）
+"""
+import asyncio
+import os
+import sys
+import types
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG = os.path.dirname(HERE)
+sys.path.insert(0, PKG)
+sys.path.insert(0, os.path.dirname(PKG))
+
+# ---------------- 纯逻辑 ----------------
+from exporter import (  # noqa: E402
+    parse_conversation, render, summarize, parse_date, preset_range, in_range,
+)
+
+ok = total = 0
+def check(n, c, e=""):
+    global ok, total
+    total += 1
+    ok += bool(c)
+    print(f"{'PASS' if c else 'FAIL'}  {n} {e}")
+
+now = time.time()
+
+# 1) 解析
+raw = [
+    {"role": "user", "content": "你好"},
+    {"role": "assistant", "content": "在呢"},
+    {"role": "system", "content": "忽略我"},
+    {"role": "user", "content": [{"type": "text", "text": "看图"},
+                                 {"type": "image_url", "image_url": {"url": "x"}}]},
+]
+c = parse_conversation("c1", raw, now - 3600, now, "default:FriendMessage:1")
+check("解析出 4 条消息", len(c.messages) == 4, len(c.messages))
+check("角色顺序正确", [m.role for m in c.messages] == ["user", "assistant", "system", "user"])
+check("多模态压成文本", c.messages[3].content == "看图\n[图片]", repr(c.messages[3].content))
+check("标题取首条用户消息", c.title == "你好", c.title)
+
+# 空内容
+c = parse_conversation("c2", [], now, now)
+check("空会话无消息", len(c.messages) == 0)
+check("空会话有兜底标题", "会话" in c.title)
+
+# 2) 三种格式
+meta = {"exported_at": now, "range_text": "测试区间"}
+for fmt in ("txt", "md", "json"):
+    out = render(fmt, [c], meta)
+    check(f"{fmt} 渲染非空", len(out) > 30, len(out))
+    check(f"{fmt} 含时间范围说明", "测试区间" in out)
+
+import json as _json
+j = _json.loads(render("json", [c], meta))
+check("json 结构合法", "conversations" in j)
+check("json 含说明字段", "note" in j)
+
+# 3) 时间
+for name in ("today", "yesterday", "week", "month", "all"):
+    r = preset_range(name)
+    check(f"预设 {name}", r is not None and r[0] <= r[1])
+
+check("解析日期", parse_date("2026-11-01") is not None)
+check("解析日期时间", parse_date("2026-11-01 12:30") is not None)
+check("解析非法返回 None", parse_date("xxx") is None)
+check("空字符串返回 None", parse_date("") is None)
+
+old = parse_conversation("old", raw, now - 86400 * 100, now - 86400 * 100)
+check("100 天前不在今天区间", not in_range(old, *preset_range("today")))
+check("100 天前在 all 区间", in_range(old, *preset_range("all")))
+recent = parse_conversation("new", raw, now - 60, now - 60)
+check("1 分钟前在今天区间", in_range(recent, *preset_range("today")))
+
+# 4) 统计
+# 用两条明确的会话来验证统计（注意 c 前面已被空会话覆盖）
+full = parse_conversation("full", raw, now - 3600, now)
+empty = parse_conversation("empty", [], now, now)
+s = summarize([full, empty])
+check("统计会话数", s["conversations"] == 2)
+check("统计消息数(空会话计 0)", s["messages"] == len(raw), f"got={s['messages']}")
+check("统计按角色分组", s["by_role"]["user"] == 2 and s["by_role"]["assistant"] == 1,
+      s["by_role"])
+
+# ---------------- 插件集成 ----------------
+api = types.ModuleType("astrbot.api")
+api.logger = types.SimpleNamespace(info=lambda *a, **k: None,
+                                   warning=lambda *a, **k: None,
+                                   error=lambda *a, **k: None)
+api.AstrBotConfig = dict
+ev = types.ModuleType("astrbot.api.event")
+class _F:
+    def command(self, *a, **k): return lambda fn, *x, **y: fn
+    def on_llm_request(self, *a, **k): return lambda fn, *x, **y: fn
+    def on_llm_response(self, *a, **k): return lambda fn, *x, **y: fn
+ev.filter = _F()
+ev.AstrMessageEvent = object
+st = types.ModuleType("astrbot.api.star")
+class Star:
+    def __init__(self, context, config=None):
+        self.context = context
+        self.cfg = config or {}
+    async def get_kv_data(self, k, d=None): return d
+    async def put_kv_data(self, k, v): return True
+st.Star = Star
+st.Context = object
+core = types.ModuleType("astrbot.core"); core.__path__ = []
+prov = types.ModuleType("astrbot.core.provider"); prov.__path__ = []
+for n, m in [("astrbot", types.ModuleType("astrbot")), ("astrbot.api", api),
+             ("astrbot.api.event", ev), ("astrbot.api.star", st),
+             ("astrbot.core", core), ("astrbot.core.provider", prov)]:
+    m.__dict__.setdefault("__path__", [])
+    sys.modules[n] = m
+
+import importlib
+ChatExportPlugin = importlib.import_module(
+    "astrbot_chat_export.main").ChatExportPlugin
+
+class FakeConv:
+    def __init__(self, cid, content, created, updated, umo):
+        self.cid = cid
+        self.content = content
+        self.created_at = created
+        self.updated_at = updated
+        self.user_id = umo
+
+class FakeCM:
+    def __init__(self, convs): self.convs = convs
+    async def get_conversations(self, umo=None, platform=None): return self.convs
+    async def get_conversation(self, umo, cid):
+        for c in self.convs:
+            if c.cid == cid: return c
+        return None
+
+class FakeCtx:
+    def __init__(self, cm):
+        self.conversation_manager = cm
+        self.registered = []
+    def register_web_api(self, route, handler, methods, desc):
+        self.registered.append(route)
+
+convs = [
+    FakeConv("c1", [{"role": "user", "content": "今天的对话"},
+                    {"role": "assistant", "content": "在"}],
+             now - 600, now - 300, "default:FriendMessage:1"),
+    FakeConv("c2", [{"role": "user", "content": "很久以前"}],
+             now - 86400 * 50, now - 86400 * 50, "default:FriendMessage:2"),
+]
+
+async def run():
+    ctx = FakeCtx(FakeCM(convs))
+    p = ChatExportPlugin(ctx, {})
+    await p.initialize()
+    check("注册了两个 API 路由", len(ctx.registered) == 2, ctx.registered)
+
+    # list
+    r = await p.api_list()
+    check("list 返回 ok", r["status"] == "ok")
+    check("list 含 2 个会话", len(r["data"]["items"]) == 2, len(r["data"]["items"]))
+    check("list 统计正确", r["data"]["summary"]["messages"] == 3)
+
+    # generate - 全部
+    r = await p.api_generate(format="txt", preset="all")
+    check("generate all 成功", r["status"] == "ok", r.get("message"))
+    check("文件名带扩展名", r["data"]["filename"].endswith(".txt"), r["data"]["filename"])
+    check("内容含两个会话", r["data"]["summary"]["conversations"] == 2)
+
+    # generate - 今天（只应有 1 个）
+    r = await p.api_generate(format="md", preset="today")
+    check("按今天筛选", r["data"]["summary"]["conversations"] == 1,
+          r["data"]["summary"])
+    check("md 格式正确", r["data"]["filename"].endswith(".md"))
+
+    # generate - 指定 ids
+    r = await p.api_generate(format="json", preset="all", ids='["c2"]')
+    check("按 ids 筛选", r["data"]["summary"]["conversations"] == 1,
+          r["data"]["summary"]["conversations"])
+
+    # 不支持格式
+    r = await p.api_generate(format="pdf")
+    check("拒绝不支持的格式", r["status"] == "error", r.get("message"))
+
+    # 空结果
+    ctx2 = FakeCtx(FakeCM([]))
+    p2 = ChatExportPlugin(ctx2, {})
+    await p2.initialize()
+    r = await p2.api_generate(format="txt", preset="all")
+    check("无数据时给出提示", r["status"] == "error", r.get("message"))
+
+    print(f"\n--- 聊天导出: {ok}/{total} ---")
+    return ok == total
+
+sys.exit(0 if asyncio.run(run()) else 1)

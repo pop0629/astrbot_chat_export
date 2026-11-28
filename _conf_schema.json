@@ -1,0 +1,12 @@
+{
+  "page_size": {
+    "description": "会话列表最多显示多少条",
+    "type": "int",
+    "default": 200
+  },
+  "include_system": {
+    "description": "导出时是否包含 system 角色的消息",
+    "type": "bool",
+    "default": false
+  }
+}

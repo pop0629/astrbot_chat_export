@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>聊天记录导出</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#fff; --line:#e3e7ed; --text:#22262b;
+    --muted:#6b7480; --accent:#2f6fed; --accent2:#1f57c8;
+    --ok:#0a7c42; --warn:#b45309; --danger:#c0392b;
+  }
+  body.dark{
+    --bg:#14171c; --card:#1b1f26; --line:#2a313b; --text:#dde3ea;
+    --muted:#8b95a3; --accent:#4b86f7; --accent2:#3a72e0;
+    --ok:#3fbf7f; --warn:#e0a03a; --danger:#e06c60;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;padding:20px;background:var(--bg);color:var(--text);
+    font:14px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  .wrap{max-width:820px;margin:0 auto}
+  h1{font-size:19px;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12.5px;margin-bottom:18px}
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:16px 18px;margin-bottom:14px;
+  }
+  .card h2{font-size:13.5px;margin:0 0 12px;color:var(--accent);font-weight:600}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+  .chip{
+    padding:7px 14px;border-radius:20px;border:1px solid var(--line);
+    background:transparent;color:var(--text);cursor:pointer;font-size:13px;
+    transition:.15s;
+  }
+  .chip:hover{border-color:var(--accent)}
+  .chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  label.fld{display:block;margin-bottom:10px}
+  label.fld span{display:block;font-size:12.5px;color:var(--muted);margin-bottom:5px}
+  input[type=datetime-local],input[type=text]{
+    width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--line);
+    background:var(--bg);color:var(--text);font-size:13.5px;font-family:inherit;
+  }
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:560px){.grid2{grid-template-columns:1fr}}
+  button.primary{
+    width:100%;padding:12px;border-radius:10px;border:0;cursor:pointer;
+    background:var(--accent);color:#fff;font-size:15px;font-weight:600;
+    transition:.15s;
+  }
+  button.primary:hover{background:var(--accent2)}
+  button.primary:disabled{opacity:.55;cursor:not-allowed}
+  .list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+  .item{
+    padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;
+    display:flex;gap:10px;align-items:flex-start;
+  }
+  .item:last-child{border-bottom:0}
+  .item:hover{background:var(--bg)}
+  .item input{margin-top:3px}
+  .item .t{flex:1;min-width:0}
+  .item .ttl{
+    font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .item .meta{font-size:11.5px;color:var(--muted);margin-top:2px}
+  .stat{display:flex;gap:16px;font-size:12.5px;color:var(--muted);margin-bottom:10px}
+  .stat b{color:var(--text);font-size:15px;font-weight:600}
+  .msg{
+    padding:10px 12px;border-radius:8px;font-size:13px;margin-top:12px;
+    display:none;
+  }
+  .msg.show{display:block}
+  .msg.ok{background:rgba(10,124,66,.1);color:var(--ok)}
+  .msg.err{background:rgba(192,57,43,.1);color:var(--danger)}
+  .note{
+    font-size:12px;color:var(--muted);background:var(--bg);
+    border-radius:8px;padding:10px 12px;margin-top:12px;line-height:1.6;
+  }
+  .spin{
+    display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.4);
+    border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;
+    vertical-align:-2px;margin-right:6px;
+  }
+  @keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>聊天记录导出</h1>
+  <p class="sub">选择时间段与格式，直接在浏览器下载。</p>
+
+  <div class="card">
+    <h2>1. 时间段</h2>
+    <div class="row" id="presets">
+      <button class="chip on" data-p="today">今天</button>
+      <button class="chip" data-p="yesterday">昨天</button>
+      <button class="chip" data-p="week">本周</button>
+      <button class="chip" data-p="month">本月</button>
+      <button class="chip" data-p="all">全部</button>
+      <button class="chip" data-p="custom">自定义</button>
+    </div>
+    <div id="customBox" style="display:none">
+      <div class="grid2">
+        <label class="fld"><span>开始时间</span>
+          <input type="datetime-local" id="start">
+        </label>
+        <label class="fld"><span>结束时间</span>
+          <input type="datetime-local" id="end">
+        </label>
+      </div>
+    </div>
+    <div class="note">
+      AstrBot 的会话记录不保存单条消息的时间戳，因此时间段按<b>会话的最后活动时间</b>筛选。
+      导出的文件里也会注明这一点。
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. 导出格式</h2>
+    <div class="row" id="formats">
+      <button class="chip on" data-f="txt">TXT（纯文本）</button>
+      <button class="chip" data-f="md">Markdown</button>
+      <button class="chip" data-f="json">JSON</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. 选择会话（可选）</h2>
+    <div class="stat" id="stat">
+      <span>会话 <b id="cn">-</b></span>
+      <span>消息 <b id="mn">-</b></span>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <button class="chip on" id="selAll">全选</button>
+      <button class="chip" id="selNone">全不选</button>
+      <button class="chip" id="reload">刷新列表</button>
+    </div>
+    <div class="list" id="list">
+      <div class="item"><div class="t"><div class="meta">加载中…</div></div></div>
+    </div>
+  </div>
+
+  <button class="primary" id="go">生成并下载</button>
+  <div class="msg" id="msg"></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let state = { preset: "today", format: "txt", items: [], selected: new Set() };
+
+function initDateTime() {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const fmt = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  $("#end").value = fmt(now);
+  const weekAgo = new Date(now.getTime() - 7*86400000);
+  $("#start").value = fmt(weekAgo);
+}
+
+function applyPreset(p) {
+  state.preset = p;
+  document.querySelectorAll("#presets .chip").forEach(b => {
+    b.classList.toggle("on", b.dataset.p === p);
+  });
+  $("#customBox").style.display = (p === "custom") ? "block" : "none";
+}
+
+document.querySelectorAll("#presets .chip").forEach(b => {
+  b.onclick = () => applyPreset(b.dataset.p);
+});
+document.querySelectorAll("#formats .chip").forEach(b => {
+  b.onclick = () => {
+    state.format = b.dataset.f;
+    document.querySelectorAll("#formats .chip").forEach(x => x.classList.toggle("on", x === b));
+  };
+});
+
+function apiBase() {
+  // 插件页面的 API 前缀由宿主注入，这里做兼容探测
+  const p = window.__ASTRBOT_PLUGIN_API_PREFIX__ || "/api/plugin";
+  const name = window.__ASTRBOT_PLUGIN_NAME__ || "astrbot_chat_export";
+  return `${p}/${name}`;
+}
+
+async function loadList() {
+  $("#list").innerHTML = '<div class="item"><div class="t"><div class="meta">加载中…</div></div></div>';
+  try {
+    const r = await fetch(`${apiBase()}/chat_export/list`);
+    const j = await r.json();
+    if (j.status !== "ok") throw new Error(j.message || "接口返回异常");
+    state.items = j.data.items || [];
+    state.selected = new Set(state.items.map(x => x.id));
+    renderList(j.data.summary);
+  } catch (e) {
+    $("#list").innerHTML = `<div class="item"><div class="t"><div class="meta">加载失败：${e.message}</div></div></div>`;
+  }
+}
+
+function renderList(summary) {
+  $("#cn").textContent = summary ? summary.conversations : state.items.length;
+  $("#mn").textContent = summary ? summary.messages : "-";
+  if (!state.items.length) {
+    $("#list").innerHTML = '<div class="item"><div class="t"><div class="meta">没有可导出的会话</div></div></div>';
+    return;
+  }
+  $("#list").innerHTML = state.items.map(it => `
+    <label class="item">
+      <input type="checkbox" data-id="${it.id}" ${state.selected.has(it.id) ? "checked" : ""}>
+      <div class="t">
+        <div class="ttl">${esc(it.title)}</div>
+        <div class="meta">${it.created_text || "?"} ~ ${it.updated_text || "?"} · ${it.messages} 条</div>
+      </div>
+    </label>
+  `).join("");
+  $("#list").querySelectorAll("input[type=checkbox]").forEach(cb => {
+    cb.onchange = () => {
+      if (cb.checked) state.selected.add(cb.dataset.id);
+      else state.selected.delete(cb.dataset.id);
+    };
+  });
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+$("#selAll").onclick = () => {
+  state.selected = new Set(state.items.map(x => x.id));
+  renderList();
+};
+$("#selNone").onclick = () => {
+  state.selected = new Set();
+  renderList();
+};
+$("#reload").onclick = loadList;
+
+function showMsg(text, ok) {
+  const m = $("#msg");
+  m.textContent = text;
+  m.className = "msg show " + (ok ? "ok" : "err");
+}
+
+$("#go").onclick = async () => {
+  const btn = $("#go");
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.innerHTML = '<span class="spin"></span>生成中…';
+  try {
+    const body = { format: state.format, preset: state.preset };
+    if (state.preset === "custom") {
+      body.start = $("#start").value ? $("#start").value.replace("T", " ") : "";
+      body.end = $("#end").value ? $("#end").value.replace("T", " ") : "";
+    }
+    if (state.items.length && state.selected.size !== state.items.length) {
+      body.ids = JSON.stringify([...state.selected]);
+    }
+    const r = await fetch(`${apiBase()}/chat_export/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (j.status !== "ok") throw new Error(j.message || "生成失败");
+    const d = j.data;
+    const blob = new Blob([d.content], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = d.filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    showMsg(`已导出 ${d.summary.conversations} 个会话、${d.summary.messages} 条消息 → ${d.filename}`, true);
+  } catch (e) {
+    showMsg("导出失败：" + e.message, false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+};
+
+// 跟随宿主主题
+if (document.documentElement.classList.contains("dark") ||
+    (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+  document.body.classList.add("dark");
+}
+
+initDateTime();
+loadList();
+</script>
+</body>
+</html>

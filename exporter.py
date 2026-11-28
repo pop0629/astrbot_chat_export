@@ -1,0 +1,311 @@
+"""聊天记录导出的核心逻辑（不依赖 AstrBot，可独立测试）。
+
+设计说明
+--------
+AstrBot 的会话存在 ConversationV2.content 里，是一个纯 JSON 列表：
+
+    [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]
+
+单条消息**没有独立时间戳**（新表 conversation_events 有，但没有公开读取接口）。
+所以这里的策略是：
+
+  - 会话有 created_at / updated_at（秒级）
+  - 消息按顺序排列，导出时用序号 + 会话时间范围标注
+  - 时间段筛选作用于「会话」，不是「单条消息」
+
+这个限制会在导出的文件头里写明，避免使用者误解。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+
+
+@dataclass
+class Message:
+    role: str          # user / assistant / system
+    content: str
+    index: int = 0
+
+
+@dataclass
+class Conversation:
+    cid: str
+    umo: str = ""
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    messages: list[Message] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        """用第一条用户消息做标题。"""
+        for m in self.messages:
+            if m.role == "user" and m.content.strip():
+                t = m.content.strip().replace("\n", " ")
+                return t[:40] + ("…" if len(t) > 40 else "")
+        return f"会话 {self.cid[:8]}"
+
+
+# --------------------------------------------------------------------------
+# 解析
+# --------------------------------------------------------------------------
+
+_CONTENT_KEYS = ("content", "text", "message")
+
+
+def _extract_text(raw) -> str:
+    """把各种 content 形态压成纯文本。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        parts = []
+        for item in raw:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                # 多模态：只取文本部分
+                for k in _CONTENT_KEYS:
+                    v = item.get(k)
+                    if isinstance(v, str) and v:
+                        parts.append(v)
+                        break
+                else:
+                    if item.get("type") in ("image_url", "image"):
+                        parts.append("[图片]")
+                    elif item.get("type") in ("audio", "input_audio"):
+                        parts.append("[语音]")
+            elif isinstance(item, (int, float)):
+                parts.append(str(item))
+        return "\n".join(p for p in parts if p)
+    if isinstance(raw, dict):
+        for k in _CONTENT_KEYS:
+            v = raw.get(k)
+            if isinstance(v, str):
+                return v
+        return ""
+    return str(raw)
+
+
+def parse_conversation(cid: str, content, created_at: float = 0.0,
+                       updated_at: float = 0.0, umo: str = "") -> Conversation:
+    """把 AstrBot 的会话对象转成 Conversation。"""
+    conv = Conversation(cid=str(cid), umo=umo,
+                        created_at=float(created_at or 0.0),
+                        updated_at=float(updated_at or 0.0))
+    if not content:
+        return conv
+
+    if isinstance(content, dict):
+        content = content.get("messages") or content.get("content") or []
+
+    n = 0
+    for item in content:
+        if not isinstance(item, dict):
+            text = _extract_text(item)
+            if text:
+                n += 1
+                conv.messages.append(Message(role="unknown", content=text, index=n))
+            continue
+        role = str(item.get("role") or "").strip().lower() or "unknown"
+        text = _extract_text(item.get("content"))
+        if not text.strip():
+            continue
+        n += 1
+        conv.messages.append(Message(role=role, content=text, index=n))
+    return conv
+
+
+# --------------------------------------------------------------------------
+# 时间筛选
+# --------------------------------------------------------------------------
+
+def parse_date(s: str, end_of_day: bool = False) -> float | None:
+    """解析 YYYY-MM-DD 或 YYYY-MM-DD HH:MM。失败返回 None。"""
+    s = (s or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%m-%d", "%Y/%m/%d"):
+        try:
+            dt = datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+        if fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m-%d"):
+            if dt.year == 1900:
+                dt = dt.replace(year=datetime.now().year)
+            if end_of_day:
+                dt = dt.replace(hour=23, minute=59, second=59)
+        return dt.timestamp()
+    return None
+
+
+def preset_range(name: str, now: float | None = None) -> tuple[float, float] | None:
+    """预设时间段。返回 (start, end) 秒时间戳。"""
+    now = time.time() if now is None else now
+    d = datetime.fromtimestamp(now)
+    midnight = d.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    if name == "today":
+        return midnight.timestamp(), now
+    if name == "yesterday":
+        y = midnight.timestamp() - 86400
+        return y, y + 86400
+    if name == "week":
+        start = midnight.timestamp() - d.weekday() * 86400
+        return start, now
+    if name == "month":
+        start = midnight.replace(day=1).timestamp()
+        return start, now
+    if name == "all":
+        return 0.0, now
+    return None
+
+
+def in_range(conv: Conversation, start: float | None, end: float | None) -> bool:
+    """会话是否落在区间内（按 updated_at 判断）。"""
+    if start is None and end is None:
+        return True
+    ref = conv.updated_at or conv.created_at
+    if ref <= 0:
+        return True  # 无时间信息时不筛掉
+    if start is not None and ref < start:
+        return False
+    if end is not None and ref > end:
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------
+# 渲染
+# --------------------------------------------------------------------------
+
+ROLE_LABEL = {
+    "user": "用户",
+    "assistant": "助手",
+    "system": "系统",
+    "tool": "工具",
+    "unknown": "未知",
+}
+
+
+def _fmt_time(ts: float) -> str:
+    if not ts:
+        return "未知"
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def render_txt(convs: list[Conversation], meta: dict | None = None) -> str:
+    meta = meta or {}
+    lines = []
+    lines.append("=" * 60)
+    lines.append("聊天记录导出")
+    lines.append("=" * 60)
+    lines.append(f"导出时间: {_fmt_time(meta.get('exported_at') or time.time())}")
+    if meta.get("range_text"):
+        lines.append(f"时间范围: {meta['range_text']}")
+    lines.append(f"会话数量: {len(convs)}")
+    lines.append(f"消息总数: {sum(len(c.messages) for c in convs)}")
+    lines.append("")
+    lines.append("注意: AstrBot 的会话记录不保存单条消息的时间戳，")
+    lines.append("      因此这里按会话时间范围标注，消息保持原始顺序。")
+    lines.append("")
+
+    for i, c in enumerate(convs, 1):
+        lines.append("=" * 60)
+        lines.append(f"[会话 {i}] {c.title}")
+        lines.append(f"  ID: {c.cid}")
+        if c.umo:
+            lines.append(f"  来源: {c.umo}")
+        lines.append(f"  开始: {_fmt_time(c.created_at)}")
+        lines.append(f"  最后: {_fmt_time(c.updated_at)}")
+        lines.append(f"  消息: {len(c.messages)} 条")
+        lines.append("-" * 60)
+        for m in c.messages:
+            label = ROLE_LABEL.get(m.role, m.role)
+            lines.append(f"[{m.index:>4}] {label}: {m.content}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_md(convs: list[Conversation], meta: dict | None = None) -> str:
+    meta = meta or {}
+    out = []
+    out.append("# 聊天记录导出\n")
+    out.append(f"- 导出时间：{_fmt_time(meta.get('exported_at') or time.time())}")
+    if meta.get("range_text"):
+        out.append(f"- 时间范围：{meta['range_text']}")
+    out.append(f"- 会话数量：{len(convs)}")
+    out.append(f"- 消息总数：{sum(len(c.messages) for c in convs)}")
+    out.append("")
+    out.append("> 注意：会话记录不含单条消息时间戳，此处按会话标注时间范围。")
+    out.append("")
+
+    for i, c in enumerate(convs, 1):
+        out.append(f"## {i}. {c.title}\n")
+        out.append(f"- ID：`{c.cid}`")
+        if c.umo:
+            out.append(f"- 来源：`{c.umo}`")
+        out.append(f"- 开始：{_fmt_time(c.created_at)}")
+        out.append(f"- 最后：{_fmt_time(c.updated_at)}")
+        out.append(f"- 消息数：{len(c.messages)}")
+        out.append("")
+        for m in c.messages:
+            label = ROLE_LABEL.get(m.role, m.role)
+            body = m.content.replace("\n", "\n  ")
+            out.append(f"**{label}**（#{m.index}）：\n\n  {body}\n")
+        out.append("---\n")
+    return "\n".join(out)
+
+
+def render_json(convs: list[Conversation], meta: dict | None = None) -> str:
+    meta = meta or {}
+    payload = {
+        "exported_at": meta.get("exported_at") or time.time(),
+        "exported_at_text": _fmt_time(meta.get("exported_at") or time.time()),
+        "range": {
+            "start": meta.get("start") or 0,
+            "end": meta.get("end") or 0,
+            "text": meta.get("range_text") or "",
+        },
+        "note": "AstrBot 会话记录不含单条消息时间戳，消息按原始顺序导出。",
+        "conversations": [
+            {
+                "id": c.cid,
+                "umo": c.umo,
+                "created_at": c.created_at,
+                "updated_at": c.updated_at,
+                "title": c.title,
+                "messages": [
+                    {"index": m.index, "role": m.role, "content": m.content}
+                    for m in c.messages
+                ],
+            }
+            for c in convs
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+RENDERERS = {"txt": render_txt, "md": render_md, "json": render_json}
+
+
+def render(fmt: str, convs: list[Conversation], meta: dict | None = None) -> str:
+    fn = RENDERERS.get(fmt)
+    if not fn:
+        raise ValueError(f"不支持的格式: {fmt}")
+    return fn(convs, meta)
+
+
+def summarize(convs: list[Conversation]) -> dict:
+    return {
+        "conversations": len(convs),
+        "messages": sum(len(c.messages) for c in convs),
+        "by_role": {
+            r: sum(1 for c in convs for m in c.messages if m.role == r)
+            for r in ("user", "assistant")
+        },
+    }
