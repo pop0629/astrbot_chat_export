@@ -135,6 +135,7 @@
       <button class="chip on" id="selAll">全选</button>
       <button class="chip" id="selNone">全不选</button>
       <button class="chip" id="reload">刷新列表</button>
+      <button class="chip" id="diag">诊断</button>
     </div>
     <div class="list" id="list">
       <div class="item"><div class="t"><div class="meta">加载中…</div></div></div>
@@ -248,6 +249,24 @@ $("#selNone").onclick = () => {
   renderList();
 };
 $("#reload").onclick = loadList;
+
+$("#diag").onclick = async () => {
+  const box = $("#list");
+  box.innerHTML = '<div class="item"><div class="t"><div class="meta">诊断中…</div></div></div>';
+  try {
+    const bv = await waitBridge();
+    const j = await bv.apiGet("debug");
+    const d = j && j.data ? j.data : j;
+    const lines = [];
+    if (d.steps) for (const s of d.steps) lines.push(`${s.ok ? "✓" : "✗"} ${s.name}${s.detail ? "  → " + s.detail : ""}`);
+    if (d.traceback) lines.push("", d.traceback);
+    box.innerHTML = `<div class="item"><div class="t">
+      <div class="meta" style="white-space:pre-wrap;font-family:ui-monospace,monospace;line-height:1.6">${esc(lines.join("\n") || JSON.stringify(d, null, 2))}</div>
+    </div></div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="item"><div class="t"><div class="meta">诊断失败：${esc(e.message)}</div></div></div>`;
+  }
+};
 
 function showMsg(text, ok) {
   const m = $("#msg");

@@ -14,7 +14,7 @@ desc: |
 
   说明：AstrBot 的会话记录不保存单条消息的时间戳，
   因此时间段筛选按「会话的最后活动时间」判断，导出的文件里会注明。
-version: 1.0.4
+version: 1.0.5
 author: pop0629
 repo: https://github.com/pop0629/astrbot_chat_export
 astrbot_version: ">=4.24.2"

@@ -49,6 +49,12 @@ class ChatExportPlugin(Star):
                 ["POST"],
                 "生成导出文件",
             )
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/debug",
+                self.api_debug,
+                ["GET"],
+                "诊断会话数据结构",
+            )
             logger.info(f"[{PLUGIN_NAME}] web api registered")
         except Exception as e:
             logger.warning(f"[{PLUGIN_NAME}] 注册 web api 失败: {e}")
@@ -190,6 +196,43 @@ class ChatExportPlugin(Star):
                 "summary": summarize(convs),
             },
         }
+
+    async def api_debug(self):
+        """诊断：把会话管理器的原始返回打出来。"""
+        info = {"steps": []}
+        def step(name, ok, detail=""):
+            info["steps"].append({"name": name, "ok": ok, "detail": str(detail)[:300]})
+
+        cm = getattr(self.context, "conversation_manager", None)
+        step("context.conversation_manager", cm is not None, type(cm).__name__ if cm else "None")
+        if cm is None:
+            return {"status": "ok", "data": info}
+
+        fn = getattr(cm, "get_conversations", None)
+        step("has get_conversations", fn is not None)
+        if fn is None:
+            return {"status": "ok", "data": info}
+
+        try:
+            raw = await fn(None, None)
+            step("call(None,None)", True, f"type={type(raw).__name__} len={len(raw) if hasattr(raw,'__len__') else '?'}")
+            if raw:
+                first = raw[0]
+                step("first item type", True, type(first).__name__)
+                attrs = [a for a in dir(first) if not a.startswith("_")]
+                step("first item attrs", True, ", ".join(attrs[:25]))
+                for k in ("cid", "conversation_id", "content", "created_at", "updated_at", "user_id"):
+                    v = getattr(first, k, "<missing>")
+                    if k == "content":
+                        step(f"  {k}", True, f"type={type(v).__name__} len={len(v) if hasattr(v,'__len__') else '?'}")
+                    else:
+                        step(f"  {k}", True, repr(v)[:100])
+            info["count"] = len(raw) if hasattr(raw, "__len__") else -1
+        except Exception as e:
+            import traceback
+            step("call(None,None) FAILED", False, f"{type(e).__name__}: {e}")
+            info["traceback"] = traceback.format_exc()[-800:]
+        return {"status": "ok", "data": info}
 
     # ---------------- 命令 ----------------
 
