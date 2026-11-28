@@ -177,7 +177,7 @@ document.querySelectorAll("#formats .chip").forEach(b => {
 });
 
 // 插件页面通过 bridge SDK 调用后端，endpoint 是相对路径。
-// 注意：bridge 脚本由宿主注入在 </body> 之前，是异步加载的，
+// bridge 脚本由宿主注入在 body 末尾，是异步加载的，
 // 本脚本执行时可能还没就绪，所以要做等待。
 const EP = { list: "list", gen: "generate" };
 
