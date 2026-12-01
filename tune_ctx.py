@@ -83,9 +83,11 @@ def find_configs(roots):
         cfg_dir = os.path.join(root, "data", "config")
         for f in glob.glob(os.path.join(cfg_dir, "*.json")):
             try:
-                with open(f, encoding="utf-8") as fh:
+                with open(f, encoding="utf-8-sig") as fh:
                     data = json.load(fh)
-            except Exception:
+            except Exception as e:
+                if "--debug" in sys.argv:
+                    print(f"  [跳过] {f}: {type(e).__name__}: {e}")
                 continue
             if _has_compression(data):
                 hits.append((f, data))
@@ -151,10 +153,20 @@ def apply(hits, write=False):
             continue
         bak = f + f".bak.{time.strftime('%Y%m%d_%H%M%S')}"
         shutil.copy2(f, bak)
+        # 保持原文件的 BOM 状态，避免 AstrBot 读取行为变化
+        has_bom = False
+        try:
+            with open(f, "rb") as fh:
+                has_bom = fh.read(3) == b"\xef\xbb\xbf"
+        except Exception:
+            pass
+        enc = "utf-8-sig" if has_bom else "utf-8"
         tmp = f + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding=enc) as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, f)
+        if has_bom:
+            print("  (保留了原文件的 BOM)")
         print(f"  已写入，备份 {os.path.basename(bak)}")
     return changed_any
 
